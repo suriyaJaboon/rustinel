@@ -5,18 +5,27 @@ pub(super) fn extract(bytes: &[u8], limits: &ExtractLimits) -> Result<String, Ex
     if bytes.len() > limits.max_text_bytes {
         return Err(ExtractError::LimitHit("text"));
     }
+    let text = decode(bytes);
+    // Decoding can expand the input (Windows-874 and lossy replacement up to 3x).
+    if text.len() > limits.max_text_bytes {
+        return Err(ExtractError::LimitHit("text"));
+    }
+    Ok(text)
+}
+
+fn decode(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return Ok(String::from_utf8_lossy(rest).into_owned());
+        return String::from_utf8_lossy(rest).into_owned();
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return Ok(utf16(rest, u16::from_le_bytes));
+        return utf16(rest, u16::from_le_bytes);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return Ok(utf16(rest, u16::from_be_bytes));
+        return utf16(rest, u16::from_be_bytes);
     }
     match std::str::from_utf8(bytes) {
-        Ok(s) => Ok(s.to_owned()),
-        Err(_) => Ok(win874::decode(bytes)),
+        Ok(s) => s.to_owned(),
+        Err(_) => win874::decode(bytes),
     }
 }
 

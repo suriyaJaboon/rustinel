@@ -258,7 +258,15 @@ mod tests {
         let z = deflated(&[("word/document.xml", big.as_bytes())]);
         assert!(matches!(ooxml(&z), Err(ExtractError::LimitHit(_))));
 
-        let names: Vec<String> = (0..501).map(|i| format!("f{i}.txt")).collect();
+        let names: Vec<String> = (0..501)
+            .map(|i| {
+                if i == 0 {
+                    "word/document.xml".to_string()
+                } else {
+                    format!("f{i}.txt")
+                }
+            })
+            .collect();
         let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
         let z = zip_of(&entries, CompressionMethod::Stored);
         assert!(matches!(ooxml(&z), Err(ExtractError::LimitHit(_))));
@@ -334,5 +342,87 @@ mod tests {
         assert!(extensions()
             .iter()
             .all(|e| kind_for_str(&format!("f.{e}")).is_some()));
+    }
+
+    #[test]
+    fn output_expansion_is_capped() {
+        let n = 1000;
+        let mut l = limits();
+        l.max_text_bytes = n;
+        let r = extract_text(FileKind::Plain, &vec![0xA1u8; n], &l);
+        assert!(matches!(r, Err(ExtractError::LimitHit(_))), "{r:?}");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(std::iter::repeat_n(0x00u8, 0).chain([0x00, 0xD8].repeat(n / 2 - 1)));
+        let r = extract_text(FileKind::Plain, &utf16, &l);
+        assert!(matches!(r, Err(ExtractError::LimitHit(_))), "{r:?}");
+    }
+
+    #[test]
+    fn ooxml_formula_not_glued_to_value() {
+        let sheet = "<worksheet><c><f>A1</f><v>1103702071811</v></c></worksheet>";
+        let z = deflated(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+        let out = ooxml(&z).unwrap();
+        assert!(out.contains("1103702071811"), "{out:?}");
+        assert!(!out.contains("A1"), "{out:?}");
+    }
+
+    #[test]
+    fn ooxml_tab_and_break_separate_text() {
+        let out = ooxml(&docx(
+            "<w:p><w:t>aaa</w:t><w:tab/><w:t>bbb</w:t><w:br/><w:t>ccc</w:t></w:p><a:p><a:t>x</a:t><a:br/><a:t>y</a:t></a:p>",
+        ))
+        .unwrap();
+        for glued in ["aaabbb", "bbbccc", "xy"] {
+            assert!(!out.contains(glued), "{out:?}");
+        }
+        assert!(out.contains("aaa") && out.contains("ccc"));
+    }
+
+    #[test]
+    fn ooxml_junk_unsupported_entry_is_skipped() {
+        let mut z = deflated(&[
+            ("word/document.xml", b"<w:p><w:t>1103702071811</w:t></w:p>"),
+            ("word/media/junk.bin", b"junkjunkjunk"),
+        ]);
+        // Corrupt the junk entry's local header offset and method in its central directory
+        // header, so opening it fails while the archive itself still parses.
+        let name = b"word/media/junk.bin";
+        let pos = z
+            .windows(name.len())
+            .enumerate()
+            .filter(|(i, w)| *w == name && *i >= 46 && z[i - 46..i - 42] == [0x50, 0x4B, 1, 2])
+            .map(|(i, _)| i)
+            .next()
+            .unwrap();
+        z[pos - 46 + 10] = 0x63; // method 99 (AES), unsupported without the feature
+        z[pos - 46 + 11] = 0x00;
+        z[pos - 46 + 42..pos - 46 + 46].copy_from_slice(&[0xF0, 0xFF, 0xFF, 0x0F]);
+        let out = ooxml(&z).unwrap();
+        assert!(out.contains("1103702071811"), "{out:?}");
+    }
+
+    #[test]
+    fn ooxml_cdata_comment_and_pi() {
+        let out = ooxml(&docx(
+            "<?xml version=\"1.0\" ?><w:p><w:t><![CDATA[CD1 <b> ]] x]]></w:t></w:p><!-- a > b it's -->after<?pi it's > ?>tail",
+        ))
+        .unwrap();
+        assert!(out.contains("CD1 <b> ]] x"), "{out:?}");
+        assert!(!out.contains("a > b") && !out.contains("it's"), "{out:?}");
+        assert!(!out.contains("a ") || out.contains("after"));
+        assert!(out.contains("aftertail"), "{out:?}");
+        assert!(!out.contains("version"), "{out:?}");
+    }
+
+    #[test]
+    fn ooxml_part_names_case_insensitive() {
+        let z = deflated(&[("Word/Document.XML", b"<w:p><w:t>hello</w:t></w:p>")]);
+        assert!(ooxml(&z).unwrap().contains("hello"));
+    }
+
+    #[test]
+    fn ooxml_without_text_parts_is_malformed() {
+        let z = deflated(&[("docProps/core.xml", b"<x/>")]);
+        assert_eq!(ooxml(&z), Err(ExtractError::Malformed));
     }
 }

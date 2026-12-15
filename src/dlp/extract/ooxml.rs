@@ -12,7 +12,8 @@ const CHUNK: usize = 64 * 1024;
 const RATIO_FLOOR: u64 = 64 * 1024;
 
 fn wanted(name: &str) -> bool {
-    if name == "word/document.xml" || name == "xl/sharedStrings.xml" {
+    let name = name.to_ascii_lowercase();
+    if name == "word/document.xml" || name == "xl/sharedstrings.xml" {
         return true;
     }
     for prefix in ["xl/worksheets/", "ppt/slides/"] {
@@ -43,13 +44,18 @@ pub(super) fn extract(bytes: &[u8], limits: &ExtractLimits) -> Result<String, Ex
     }
     let mut out: Vec<u8> = Vec::new();
     let mut raw_total: u64 = 0;
+    let mut found = false;
     let budget = limits.max_text_bytes as u64;
     for i in 0..archive.len() {
         limits.check_deadline()?;
-        let mut entry = archive.by_index(i).map_err(map_zip)?;
-        if !entry.name().is_ok_and(|n| wanted(&n)) {
-            continue;
+        // Filter on the name first: opening an unrelated (encrypted, unsupported or
+        // corrupt) entry must not fail the whole package.
+        match archive.name_for_index(i) {
+            Some(Ok(n)) if wanted(&n) => {}
+            _ => continue,
         }
+        found = true;
+        let mut entry = archive.by_index(i).map_err(map_zip)?;
         let compressed = entry.compressed_size();
         if ratio_exceeded(entry.size(), compressed, limits.max_ratio) {
             return Err(ExtractError::LimitHit("ratio"));
@@ -87,14 +93,25 @@ pub(super) fn extract(bytes: &[u8], limits: &ExtractLimits) -> Result<String, Ex
         }
         parser.finish(&mut out);
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    if !found {
+        // A package with no recognised text part must not read as "clean".
+        return Err(ExtractError::Malformed);
+    }
+    let text = match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    if text.len() > limits.max_text_bytes {
+        return Err(ExtractError::LimitHit("text"));
+    }
+    Ok(text)
 }
 
 #[derive(Default)]
 enum State {
     #[default]
     Text,
-    /// Collecting a tag; `quote` is the open attribute quote, if any.
+    /// Inside a start/end tag; `quote` is the open attribute quote, if any.
     Tag {
         name: Vec<u8>,
         in_name: bool,
@@ -102,20 +119,33 @@ enum State {
         last: u8,
     },
     Entity(Vec<u8>),
+    /// `<!-- ... -->`; `dashes` counts trailing `-`.
+    Comment {
+        dashes: u8,
+    },
+    /// `<? ... ?>`; `q` is true right after a `?`.
+    Pi {
+        q: bool,
+    },
+    /// `<![CDATA[ ... ]]>`; `brackets` counts trailing `]`.
+    Cdata {
+        brackets: u8,
+    },
 }
 
 #[derive(Default)]
 struct XmlText {
     state: State,
+    /// Inside `<f>`: formula text is not content and would glue to cached values.
+    in_formula: bool,
 }
 
 fn is_break_tag(name: &[u8]) -> bool {
     matches!(name, b"/w:p" | b"/a:p" | b"/c" | b"/si")
 }
 
-fn push_char(out: &mut Vec<u8>, c: char) {
-    let mut b = [0u8; 4];
-    out.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
+fn is_space_tag(name: &[u8]) -> bool {
+    matches!(name, b"w:tab" | b"w:br" | b"a:br")
 }
 
 fn decode_entity(body: &[u8]) -> Option<char> {
@@ -137,21 +167,29 @@ fn decode_entity(body: &[u8]) -> Option<char> {
     }
 }
 
+const NEW_TAG: State = State::Tag {
+    name: Vec::new(),
+    in_name: true,
+    quote: None,
+    last: 0,
+};
+
 impl XmlText {
+    fn emit(&self, out: &mut Vec<u8>, bytes: &[u8]) {
+        if !self.in_formula {
+            out.extend_from_slice(bytes);
+        }
+    }
+
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
         for &b in chunk {
             let state = std::mem::take(&mut self.state);
             self.state = match state {
                 State::Text => match b {
-                    b'<' => State::Tag {
-                        name: Vec::new(),
-                        in_name: true,
-                        quote: None,
-                        last: 0,
-                    },
+                    b'<' => NEW_TAG,
                     b'&' => State::Entity(Vec::new()),
                     _ => {
-                        out.push(b);
+                        self.emit(out, &[b]);
                         State::Text
                     }
                 },
@@ -161,73 +199,119 @@ impl XmlText {
                     mut quote,
                     last,
                 } => {
-                    let mut close = false;
-                    match quote {
-                        Some(q) => {
-                            if b == q {
-                                quote = None;
-                            }
-                        }
-                        None => match b {
-                            b'>' => close = true,
-                            b'"' | b'\'' => quote = Some(b),
-                            b' ' | b'\t' | b'\r' | b'\n' | b'/' if in_name && !name.is_empty() => {
-                                // "/" only ends the name when it is not the closing-tag marker.
-                                in_name = false;
-                            }
-                            _ if in_name && name.len() < 16 => name.push(b),
-                            _ => {}
-                        },
-                    }
-                    if close {
-                        let self_closing = last == b'/';
-                        if is_break_tag(&name) && !self_closing {
-                            out.push(b'\n');
-                        }
-                        State::Text
+                    if name.is_empty() && in_name && last == 0 && b == b'?' {
+                        State::Pi { q: false }
                     } else {
-                        State::Tag {
-                            name,
-                            in_name,
-                            quote,
-                            last: b,
+                        let mut close = false;
+                        match quote {
+                            Some(q) => {
+                                if b == q {
+                                    quote = None;
+                                }
+                            }
+                            None => match b {
+                                b'>' => close = true,
+                                // Quotes only count after the tag name.
+                                b'"' | b'\'' if !in_name => quote = Some(b),
+                                b' ' | b'\t' | b'\r' | b'\n' | b'/'
+                                    if in_name && !name.is_empty() =>
+                                {
+                                    in_name = false;
+                                }
+                                _ if in_name && name.len() < 16 => name.push(b),
+                                _ => {}
+                            },
+                        }
+                        if in_name && !close && name == b"!--" {
+                            State::Comment { dashes: 0 }
+                        } else if in_name && !close && name == b"![CDATA[" {
+                            State::Cdata { brackets: 0 }
+                        } else if close {
+                            let self_closing = last == b'/';
+                            if is_break_tag(&name) && !self_closing && !self.in_formula {
+                                out.push(b'\n');
+                            }
+                            if is_space_tag(&name) && !self.in_formula {
+                                out.push(b' ');
+                            }
+                            if name == b"f" && !self_closing {
+                                self.in_formula = true;
+                            } else if name == b"/f" {
+                                self.in_formula = false;
+                            }
+                            State::Text
+                        } else {
+                            State::Tag {
+                                name,
+                                in_name,
+                                quote,
+                                last: b,
+                            }
                         }
                     }
                 }
+                State::Comment { dashes } => match b {
+                    b'>' if dashes >= 2 => State::Text,
+                    b'-' => State::Comment {
+                        dashes: dashes.saturating_add(1),
+                    },
+                    _ => State::Comment { dashes: 0 },
+                },
+                State::Pi { q } => match b {
+                    b'>' if q => State::Text,
+                    b'?' => State::Pi { q: true },
+                    _ => State::Pi { q: false },
+                },
+                State::Cdata { brackets } => match b {
+                    b'>' if brackets >= 2 => {
+                        if !self.in_formula {
+                            out.truncate(out.len().saturating_sub(2));
+                        }
+                        State::Text
+                    }
+                    b']' => {
+                        self.emit(out, &[b]);
+                        State::Cdata {
+                            brackets: brackets.saturating_add(1),
+                        }
+                    }
+                    _ => {
+                        self.emit(out, &[b]);
+                        State::Cdata { brackets: 0 }
+                    }
+                },
                 State::Entity(mut body) => match b {
                     b';' => {
                         match decode_entity(&body) {
-                            Some(c) => push_char(out, c),
+                            Some(c) => {
+                                let mut buf = [0u8; 4];
+                                self.emit(out, c.encode_utf8(&mut buf).as_bytes());
+                            }
                             None => {
-                                out.push(b'&');
-                                out.extend_from_slice(&body);
-                                out.push(b';');
+                                self.emit(out, b"&");
+                                self.emit(out, &body);
+                                self.emit(out, b";");
                             }
                         }
                         State::Text
                     }
                     b'<' | b'&' | b' ' | b'\n' | b'\r' | b'\t' => {
-                        out.push(b'&');
-                        out.extend_from_slice(&body);
+                        self.emit(out, b"&");
+                        self.emit(out, &body);
                         if b == b'<' {
-                            State::Tag {
-                                name: Vec::new(),
-                                in_name: true,
-                                quote: None,
-                                last: 0,
-                            }
+                            NEW_TAG
                         } else if b == b'&' {
                             State::Entity(Vec::new())
                         } else {
-                            out.push(b);
+                            self.emit(out, &[b]);
                             State::Text
                         }
                     }
                     _ => {
                         body.push(b);
                         if body.len() > 12 {
-                            out.push(b'&');
-                            out.extend_from_slice(&body);
+                            self.emit(out, b"&");
+                            self.emit(out, &body);
                             State::Text
                         } else {
                             State::Entity(body)
@@ -240,8 +324,8 @@ impl XmlText {
 
     fn finish(&mut self, out: &mut Vec<u8>) {
         if let State::Entity(body) = std::mem::take(&mut self.state) {
-            out.push(b'&');
-            out.extend_from_slice(&body);
+            self.emit(out, b"&");
+            self.emit(out, &body);
         }
     }
 }
