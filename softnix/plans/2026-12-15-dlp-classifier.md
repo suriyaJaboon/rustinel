@@ -288,9 +288,9 @@
 
 ### Task 12: Branch verification
 
-- [ ] **Step 1:** `cargo fmt --all -- --check` → no output.
-- [ ] **Step 2:** `RUSTINEL_EBPF_STUB=1 cargo clippy --locked --all-targets -- -D clippy::all` → clean (Windows CI covers `cfg(windows)` code).
-- [ ] **Step 3:** `RUSTINEL_EBPF_STUB=1 cargo test --locked` → all pass.
-- [ ] **Step 4:** Upstream-diff audit: `git diff upstream/main --stat -- . ':!src/dlp' ':!src/dlp_hook.rs' ':!softnix' ':!tests/dlp_*' ':!tests/fixtures/dlp' ':!src/artifact/ingress/dlp_tests.rs' ':!benches/dlp_hook.rs'` lists only files in the Global Constraints list; each has ≥ 1 `softnix-dlp` marker (`git diff upstream/main -- <file> | grep -c softnix-dlp`).
-- [ ] **Step 5:** Merge rehearsal: `git fetch upstream && git merge --no-commit --no-ff upstream/main` → no conflicts; `git merge --abort`.
+- [x] **Step 1:** `cargo fmt --all -- --check` → no output.
+- [x] **Step 2:** `RUSTINEL_EBPF_STUB=1 cargo clippy --locked --all-targets -- -D clippy::all` → clean (Windows CI covers `cfg(windows)` code).
+- [x] **Step 3:** `RUSTINEL_EBPF_STUB=1 cargo test --locked` → all pass.
+- [x] **Step 4:** Upstream-diff audit: `git diff upstream/main --stat -- . ':!src/dlp' ':!src/dlp_hook.rs' ':!softnix' ':!tests/dlp_*' ':!tests/fixtures/dlp' ':!src/artifact/ingress/dlp_tests.rs' ':!benches/dlp_hook.rs'` lists only files in the Global Constraints list; each has ≥ 1 `softnix-dlp` marker (`git diff upstream/main -- <file> | grep -c softnix-dlp`).
+- [x] **Step 5:** Merge rehearsal: `git fetch upstream && git merge --no-commit --no-ff upstream/main` → no conflicts; `git merge --abort`.
 - [ ] **Step 6: Windows lab VM acceptance (human; record results in the PR description):** first confirm the spec §6.11 assumptions: with the branch build and `debug` logging of hook sends, attach a file in Chrome, Edge, LINE desktop and Outlook and check that each open arrives with a full path from a process named in `uploaders`. Then the four checks in spec §6.10: USB copy alert ≤ 5 s with `destination = removable`; one `opened_by_uploader` alert ≤ 5 s per app and no repeat within 10 min; 30 min of normal browsing → no DLP alert and no noticeable slowdown; no raw values anywhere under `C:\ProgramData\Rustinel\logs`.
