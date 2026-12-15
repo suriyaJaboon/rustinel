@@ -6,7 +6,7 @@ use super::policy::{Destination, Trigger};
 use super::verdict::DlpVerdict;
 use crate::models::{
     Alert, DetectionEngine, DlpMatchCount, DlpMatchDetails, DlpSample, EventCategory, EventFields,
-    FileEventFields, MatchDetails, NormalizedEvent,
+    FileEventFields, MatchDetails, NormalizedEvent, SigmaRuleMetadata,
 };
 use crate::utils;
 use crate::vocab::Platform;
@@ -80,7 +80,12 @@ pub(crate) fn build_alert(hit: &PolicyHit, verdict: &DlpVerdict, event: Normaliz
         rule_name: hit.title.clone(),
         rule_description: None,
         rule_id: Some(hit.policy_id.clone()),
-        sigma_metadata: None,
+        // Audit alerts carry the `dlp-audit` tag; the ECS `tags` field is
+        // filled from this metadata.
+        sigma_metadata: hit.audit.then(|| SigmaRuleMetadata {
+            tags: vec!["dlp-audit".to_string()],
+            ..SigmaRuleMetadata::default()
+        }),
         engine: DetectionEngine::Dlp,
         event,
         match_details: Some(MatchDetails {
@@ -193,6 +198,29 @@ mod tests {
         assert!(!serde_json::to_string(&json)
             .unwrap()
             .contains("1103702071811"));
+    }
+
+    fn ecs_tags(audit: bool) -> serde_json::Value {
+        let verdict = DlpVerdict::from_findings(
+            vec![finding(DetectorKind::ThaiId, "1103702071811")],
+            &[7u8; 32],
+        );
+        let mut hit = hit(vec![("thai_id".to_string(), Confidence::High, 1)]);
+        hit.audit = audit;
+        let event = file_open_event("C:\\data\\x.csv", 42, None, Platform::Windows);
+        let alert = build_alert(&hit, &verdict, event);
+        serde_json::to_value(EcsAlert::from(&alert)).unwrap()["tags"].clone()
+    }
+
+    #[test]
+    fn audit_alert_carries_dlp_audit_tag() {
+        assert_eq!(ecs_tags(true), serde_json::json!(["dlp-audit"]));
+    }
+
+    #[test]
+    fn alert_mode_has_no_dlp_audit_tag() {
+        let tags = ecs_tags(false);
+        assert!(tags.is_null() || tags == serde_json::json!([]), "{tags}");
     }
 
     #[test]

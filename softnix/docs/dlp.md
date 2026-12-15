@@ -45,7 +45,9 @@ An invalid policy keeps the previous set and logs a warning.
 
 Examples are in `softnix/examples`.
 The script `softnix/scripts/deploy-dlp-intune.ps1` copies `dlp.toml` and `rules\dlp\*.yml` into `C:\ProgramData\Rustinel`, creating folders as needed.
-It never touches `dlp.key` and does not change permissions.
+It overwrites the host's `dlp.toml`, so local edits to that file are lost.
+It also removes any `*.yml` file in the target `rules\dlp` folder that is not in the source, so a policy you retire from the source stops being enforced on the next run.
+It touches nothing else, never touches `dlp.key` and does not change permissions.
 Running it again gives the same result.
 
 ```powershell
@@ -99,7 +101,8 @@ A policy with an unknown key or detector is invalid.
 
 ## Audit mode and tuning
 
-An audit policy raises its alert at informational severity and sets `audit` to true under `edr.match.dlp`.
+An audit policy raises its alert at informational severity, tags it `dlp-audit` and sets `audit` to true under `edr.match.dlp`.
+Alerts from policies in `alert` mode never carry the tag.
 Run new policies in audit mode against real data, review the counts, then raise `min_count` or narrow `paths` until the volume is acceptable.
 Switch `mode` to `alert` when the results are quiet enough.
 
@@ -177,12 +180,13 @@ The DLP details are under `edr.match.dlp`.
 | `policy_id` | The policy that matched |
 | `trigger` | `written` or `opened_by_uploader` |
 | `destination` | `removable`, `fixed` or `any` |
-| `audit` | True for an audit policy |
+| `audit` | True for an audit policy, which also has the tag `dlp-audit` |
 | `matches` | A list of `kind`, `confidence` and `count` |
 | `samples` | Up to 3 per kind, each with `kind`, `masked` and `hmac` |
 
 Alerts, logs and errors never hold the full value.
-Samples are masked to the last digits, and address and health matches carry no samples.
+Samples are masked per kind: a Thai ID keeps its last 3 digits, a card its last 4, a phone number its last 4, an email its first character and domain, and custom or keyword values their last 3 characters.
+Address and health matches carry no samples.
 
 ## Detect USB storage
 
