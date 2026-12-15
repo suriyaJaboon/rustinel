@@ -98,8 +98,7 @@ impl DetectorStore {
         self.dlp.load_full()
     }
 
-    // softnix-dlp: the runtime starts calling this when it loads dlp.toml.
-    #[allow(dead_code)]
+    // softnix-dlp: called by the DLP watcher when it loads dlp.toml.
     pub(crate) fn swap_dlp(&self, detector: Option<Arc<crate::dlp::detector::DlpDetector>>) {
         self.dlp.store(detector);
     }

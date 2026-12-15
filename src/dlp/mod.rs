@@ -11,4 +11,8 @@ pub(crate) mod detectors;
 pub(crate) mod extract;
 pub(crate) mod key;
 pub(crate) mod policy;
+pub(crate) mod uploader;
 pub(crate) mod verdict;
+pub(crate) mod watch;
+
+pub(crate) use watch::{start, DlpStart};

@@ -128,6 +128,14 @@ impl DlpDetector {
         self.settings.max_file_size_bytes
     }
 
+    pub(crate) fn policy_count(&self) -> usize {
+        self.set.policies.len()
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.set.generation
+    }
+
     pub(crate) fn settings(&self) -> &DlpSettings {
         &self.settings
     }
