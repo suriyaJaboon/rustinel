@@ -623,6 +623,7 @@ pub(super) fn decode_kernel_file(
             match refine_file_create_action(parser, SensorAction::Create) {
                 Some(action) => action,
                 None => {
+                    crate::dlp_hook::file_opened(record.process_id(), named_path.as_deref()); // softnix-dlp
                     state.counters().etw_decode.record_filtered();
                     return None;
                 }

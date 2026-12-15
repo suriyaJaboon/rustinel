@@ -153,3 +153,8 @@ harness = false
 [[bench]]
 name = "field_lookup"
 harness = false
+
+# DLP file-open hook cost, measured with `cargo bench --bench dlp_hook`.
+[[bench]]
+name = "dlp_hook"
+harness = false

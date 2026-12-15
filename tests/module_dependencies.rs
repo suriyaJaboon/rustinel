@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// A module may depend on its own layer and on every layer before it.
 const LAYERS: &[&[&str]] = &[
     // Shared vocabulary. Imports nothing.
-    &["vocab", "signature"],
+    &["vocab", "signature", "dlp_hook"], // softnix-dlp: dlp_hook
     // Foundation: data models, configuration, and helpers.
     &[
         "field_availability",
