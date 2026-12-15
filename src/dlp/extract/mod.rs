@@ -11,7 +11,7 @@ mod ooxml;
 mod plain;
 mod win874;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FileKind {
     Plain,
     Ooxml,

@@ -22,10 +22,11 @@ use tracing::{debug, info, warn};
 use crate::alerts::AlertSink;
 use crate::dlp::alert::{build_alert, file_open_event};
 use crate::dlp::counters::DlpCounters;
-use crate::dlp::destination::destination_of;
+use crate::dlp::destination::uploader_destination;
 use crate::dlp::detector::{DlpDetector, CLASSIFY_BUDGET};
-use crate::dlp::extract;
+use crate::dlp::extract::{self, ExtractError, FileKind};
 use crate::dlp::policy::{Destination, Trigger};
+use crate::dlp::verdict::DlpVerdict;
 use crate::dlp_hook::{self, OpenFilter, OpenedFile};
 use crate::models::Alert;
 use crate::state::HostState;
@@ -36,19 +37,26 @@ const CHANNEL_CAPACITY: usize = 1024;
 const PID_REFRESH: Duration = Duration::from_secs(2);
 const DEDUP_WINDOW: Duration = Duration::from_secs(600);
 const DEDUP_CAPACITY: usize = 4096;
+const MEMO_TTL: Duration = Duration::from_secs(60);
+const MEMO_CAPACITY: usize = 1024;
 /// Volume-relative prefixes on the system volume that are never classified.
 const ROOT_PREFIXES: [&str; 2] = ["\\program files\\", "\\program files (x86)\\"];
+
+/// The process behind a pid at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Opener {
+    /// Full image path.
+    pub(crate) image: String,
+    /// Platform process start time; with the pid it names one process.
+    pub(crate) start_time: Option<u64>,
+}
 
 /// The live process table, as far as the worker needs it.
 pub(crate) trait ProcessView: Send + Sync {
     /// Pids whose image file name is one of `uploaders`.
     fn uploader_pids(&self, uploaders: &[String]) -> HashSet<u32>;
-    /// Full image path of `pid`, if it is still running.
-    fn image_of(&self, pid: u32) -> Option<String>;
-    /// Start key for process-context enrichment; `None` leaves it out.
-    fn start_key(&self, _pid: u32) -> Option<ProcessStartKey> {
-        None
-    }
+    /// Image and start time of `pid` from one query, if it is running.
+    fn identity_of(&self, pid: u32) -> Option<Opener>;
 }
 
 /// The real process table.
@@ -66,13 +74,12 @@ impl ProcessView for SystemProcesses {
         HashSet::new()
     }
 
-    fn image_of(&self, pid: u32) -> Option<String> {
-        crate::utils::query_process_identity(pid).map(|p| p.image)
-    }
-
-    fn start_key(&self, pid: u32) -> Option<ProcessStartKey> {
-        let start_time = crate::utils::query_process_identity(pid)?.start_time?;
-        Some(ProcessStartKey { pid, start_time })
+    fn identity_of(&self, pid: u32) -> Option<Opener> {
+        let p = crate::utils::query_process_identity(pid)?;
+        Some(Opener {
+            image: p.image,
+            start_time: p.start_time,
+        })
     }
 }
 
@@ -172,11 +179,67 @@ impl OpenDedup {
     }
 }
 
+type MemoKey = (FileIdentity, u64, FileKind);
+
+/// Verdicts of recently classified files, so repeated opens of one
+/// unchanged file are not re-read and re-hashed. Keyed by the full file
+/// identity (object, size, mtime, ctime), the policy generation and the
+/// extraction kind (a hard link with another extension parses differently).
+/// `None` records a deterministic extraction failure. Entries live 60 s; at
+/// most 1024 are held.
+#[derive(Debug, Default)]
+pub(crate) struct VerdictMemo {
+    map: HashMap<MemoKey, (Option<Arc<DlpVerdict>>, Instant)>,
+}
+
+impl VerdictMemo {
+    fn get(&self, key: &MemoKey, now: Instant) -> Option<Option<Arc<DlpVerdict>>> {
+        let (verdict, at) = self.map.get(key)?;
+        (now.saturating_duration_since(*at) < MEMO_TTL).then(|| verdict.clone())
+    }
+
+    fn insert(&mut self, key: MemoKey, verdict: Option<Arc<DlpVerdict>>, now: Instant) {
+        if !self.map.contains_key(&key) && self.map.len() >= MEMO_CAPACITY {
+            self.map
+                .retain(|_, (_, at)| now.saturating_duration_since(*at) < MEMO_TTL);
+            if self.map.len() >= MEMO_CAPACITY {
+                let oldest = self
+                    .map
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone());
+                if let Some(oldest) = oldest {
+                    self.map.remove(&oldest);
+                }
+            }
+        }
+        self.map.insert(key, (verdict, now));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
+/// Worker-local state carried across opens.
+#[derive(Debug, Default)]
+pub(crate) struct OpenState {
+    dedup: OpenDedup,
+    memo: VerdictMemo,
+}
+
+/// What `handle_open` asks of the outside world.
+pub(crate) struct Env<'a> {
+    pub(crate) view: &'a dyn ProcessView,
+    /// Destination of a path; `None` when it is remote.
+    pub(crate) destination: fn(&Path) -> Option<Destination>,
+}
+
 /// One uploader open, with its path already in DOS form.
 pub(crate) struct Open<'a> {
     pub(crate) pid: u32,
     pub(crate) path: &'a str,
-    pub(crate) destination: Destination,
 }
 
 /// Opens without blocking writers, renamers or deleters.
@@ -205,15 +268,25 @@ fn final_path(file: &File) -> Option<String> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
 
-    let mut buf = vec![0u16; 32_768];
-    // FILE_NAME_NORMALIZED and VOLUME_NAME_DOS are both 0: a normalized
-    // `\\?\X:\...` path.
-    // SAFETY: the handle is borrowed from `file`, which outlives the call,
-    // and the call writes at most `buf.len()` units into `buf`.
-    let n = unsafe {
-        GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, FILE_NAME_NORMALIZED)
-    } as usize;
-    // 0 is failure; n >= len means the buffer was too small.
+    // The longest path Windows can return, in UTF-16 units.
+    const MAX_UNITS: usize = 32_768;
+    let handle = HANDLE(file.as_raw_handle());
+    let query = |buf: &mut [u16]| {
+        // FILE_NAME_NORMALIZED and VOLUME_NAME_DOS are both 0: a normalized
+        // `\\?\X:\...` path.
+        // SAFETY: `handle` is borrowed from `file`, which outlives the call,
+        // and the call writes at most `buf.len()` units into `buf`.
+        let n = unsafe { GetFinalPathNameByHandleW(handle, buf, FILE_NAME_NORMALIZED) };
+        usize::try_from(n).unwrap_or(0)
+    };
+    // Success returns the length without the NUL (< buf.len()); a buffer
+    // that is too small returns the size needed, NUL included.
+    let mut buf = vec![0u16; 1024];
+    let mut n = query(&mut buf);
+    if n >= buf.len() && n <= MAX_UNITS {
+        buf = vec![0u16; n];
+        n = query(&mut buf);
+    }
     (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
 }
 
@@ -240,23 +313,51 @@ fn display_path(path: &str) -> &str {
     path[..end].trim_end_matches(['.', ' '])
 }
 
+/// Whether the opener captured at dequeue may be named in the alert after
+/// classification. With a start key the capture decides: the pid now being
+/// gone, the same process, or reused by another all leave the captured
+/// process as the opener, so no re-query is needed. Without one the capture
+/// cannot be told apart from a reused pid, so the pid must still be an
+/// uploader (`requery` is called only then).
+fn opener_confirmed(
+    captured: &Opener,
+    requery: impl FnOnce() -> Option<Opener>,
+    uploaders: &[String],
+) -> bool {
+    captured.start_time.is_some()
+        || requery().is_some_and(|now| is_uploader(file_name(&now.image), uploaders))
+}
+
 /// Classifies one uploader open and returns the alerts to write. Every skip
 /// is counted; nothing here logs or returns file content.
 pub(crate) fn handle_open(
     detector: &DlpDetector,
-    view: &dyn ProcessView,
-    dedup: &mut OpenDedup,
+    env: &Env<'_>,
+    state: &mut OpenState,
     open: Open<'_>,
     host: Option<&HostState>,
     now: Instant,
 ) -> Vec<Alert> {
     let counters = detector.counters();
-    if !matches!(
-        open.destination,
-        Destination::Removable | Destination::Fixed
-    ) {
-        DlpCounters::bump(&counters.skipped_destination);
+    let uploaders = &detector.settings().uploaders;
+    // One query at dequeue names the opener; an opener that exits during
+    // classification still alerts.
+    let Some(opener) = env
+        .view
+        .identity_of(open.pid)
+        .filter(|o| is_uploader(file_name(&o.image), uploaders))
+    else {
+        debug!(target: "dlp", file = %open.path, pid = open.pid, "opener is not an uploader");
         return Vec::new();
+    };
+    let skipped_destination = || {
+        DlpCounters::bump(&counters.skipped_destination);
+        Vec::new()
+    };
+    // A positively remote event path is skipped before opening: a network
+    // open can stall the worker.
+    if (env.destination)(Path::new(open.path)).is_none() {
+        return skipped_destination();
     }
     let failed = |what: &str| {
         DlpCounters::bump(&counters.uploader_open_failed);
@@ -266,12 +367,16 @@ pub(crate) fn handle_open(
     let Ok(file) = open_shared(Path::new(open.path)) else {
         return failed("open failed");
     };
+    // From here the resolved path drives destination, filters and type.
     let resolved = final_path(&file);
     let path = resolved.as_deref().unwrap_or(open.path);
     let path = if cfg!(windows) {
         display_path(path)
     } else {
         path
+    };
+    let Some(destination) = (env.destination)(Path::new(path)) else {
+        return skipped_destination();
     };
     if !detector.wants(Trigger::OpenedByUploader, path, None) {
         return Vec::new();
@@ -282,60 +387,84 @@ pub(crate) fn handle_open(
     if !detector.qualifies(Path::new(path), size) {
         return Vec::new();
     }
-    let limit = detector.max_read_bytes();
-    // A hint only: the read below is bounded by `take`, not by `size`.
-    let mut bytes = Vec::with_capacity(usize::try_from(size.min(limit)).unwrap_or(0));
-    if (&file)
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return failed("read failed");
-    }
-    if bytes.len() as u64 > limit {
-        DlpCounters::bump(&counters.skipped_size);
+    let Some(kind) = extract::kind_for(Path::new(path)) else {
         return Vec::new();
-    }
-    let Some(identity) = file_identity::from_file(&file) else {
-        return failed("no file identity");
     };
-    drop(file);
-    let deadline = Instant::now() + CLASSIFY_BUDGET;
-    let verdict = match detector.classify(Some(&identity), Path::new(path), &bytes, deadline) {
-        Ok(verdict) => verdict,
-        Err(error) => {
-            debug!(target: "dlp", file = %path, error = %error, "uploader open not classified");
+    let memo_key = file_identity::from_file(&file).map(|id| (id, detector.generation(), kind));
+    let memoized = memo_key.as_ref().and_then(|k| state.memo.get(k, now));
+    let (identity, verdict) = if let (Some(entry), Some(key)) = (memoized, &memo_key) {
+        DlpCounters::bump(&counters.uploader_memo_hit);
+        let Some(verdict) = entry else {
+            return Vec::new();
+        };
+        (key.0.clone(), verdict)
+    } else {
+        let limit = detector.max_read_bytes();
+        // A hint only: the read below is bounded by `take`, not by `size`.
+        let mut bytes = Vec::with_capacity(usize::try_from(size.min(limit)).unwrap_or(0));
+        if (&file)
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            return failed("read failed");
+        }
+        if bytes.len() as u64 > limit {
+            DlpCounters::bump(&counters.skipped_size);
             return Vec::new();
         }
+        let Some(after) = file_identity::from_file(&file) else {
+            return failed("no file identity");
+        };
+        drop(file);
+        let deadline = Instant::now() + CLASSIFY_BUDGET;
+        let result = detector.classify(Some(&after), Path::new(path), &bytes, deadline);
+        drop(bytes);
+        // Memoize only what was read from an unchanged file.
+        let memo_key = memo_key.filter(|k| k.0 == after);
+        match result {
+            Ok(verdict) => {
+                if let Some(key) = memo_key {
+                    state.memo.insert(key, Some(Arc::clone(&verdict)), now);
+                }
+                (after, verdict)
+            }
+            Err(error) => {
+                debug!(target: "dlp", file = %path, error = %error, "uploader open not classified");
+                // A deadline depends on load; the other failures repeat.
+                if let (Some(key), false) = (memo_key, matches!(error, ExtractError::Deadline)) {
+                    state.memo.insert(key, None, now);
+                }
+                return Vec::new();
+            }
+        }
     };
-    drop(bytes);
-    // The pid may have exited and been reused while the file was classified.
-    let Some(image) = view
-        .image_of(open.pid)
-        .filter(|image| is_uploader(file_name(image), &detector.settings().uploaders))
-    else {
+    if !opener_confirmed(&opener, || env.view.identity_of(open.pid), uploaders) {
         debug!(target: "dlp", file = %path, pid = open.pid, "opener is no longer an uploader");
         return Vec::new();
-    };
+    }
+    let image = &opener.image;
     let hits = detector.evaluate(
         &verdict,
         Trigger::OpenedByUploader,
         path,
-        Some(&image),
-        open.destination,
+        Some(image),
+        destination,
     );
     let image_key = image.to_ascii_lowercase();
-    let mut start_key = None;
+    let start_key = opener.start_time.map(|start_time| ProcessStartKey {
+        pid: open.pid,
+        start_time,
+    });
     let mut alerts = Vec::new();
     for hit in hits {
         let key = (identity.clone(), image_key.clone(), hit.policy_id.clone());
-        if !dedup.should_alert(key, now) {
+        if !state.dedup.should_alert(key, now) {
             continue;
         }
-        let mut event = file_open_event(path, open.pid, Some(&image), Platform::Windows);
+        let mut event = file_open_event(path, open.pid, Some(image), Platform::Windows);
         if let Some(host) = host {
-            let key = *start_key.get_or_insert_with(|| view.start_key(open.pid));
-            host.enrich_process_context(&mut event, key);
+            host.enrich_process_context(&mut event, start_key);
         }
         debug!(target: "dlp", file = %path, policy = %hit.policy_id, "uploader open matched");
         alerts.push(build_alert(&hit, &verdict, event));
@@ -491,8 +620,12 @@ fn spawn_worker(view: Arc<dyn ProcessView>) -> Option<Worker> {
     Some(Worker { shared, tx })
 }
 
+/// The worker loop. The thread lives for the process: `WORKER` holds the
+/// sender, so the channel never disconnects. It is the only consumer, so an
+/// open that stalls (for example on a slow volume) blocks every later one;
+/// that shows only as `uploader_open_dropped` in the counters.
 fn run(shared: &Shared, rx: &Receiver<OpenedFile>) {
-    let mut dedup = OpenDedup::default();
+    let mut state = OpenState::default();
     let mut next_refresh = Instant::now();
     loop {
         if Instant::now() >= next_refresh {
@@ -500,7 +633,7 @@ fn run(shared: &Shared, rx: &Receiver<OpenedFile>) {
             next_refresh = Instant::now() + PID_REFRESH;
         }
         match rx.recv_timeout(next_refresh.saturating_duration_since(Instant::now())) {
-            Ok(opened) => process(shared, &mut dedup, &opened),
+            Ok(opened) => process(shared, &mut state, &opened),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -526,7 +659,7 @@ fn refresh(shared: &Shared) {
     }
 }
 
-fn process(shared: &Shared, dedup: &mut OpenDedup, opened: &OpenedFile) {
+fn process(shared: &Shared, state: &mut OpenState, opened: &OpenedFile) {
     let Some(ctx) = shared.current.load_full() else {
         return;
     };
@@ -535,13 +668,16 @@ fn process(shared: &Shared, dedup: &mut OpenDedup, opened: &OpenedFile) {
     let open = Open {
         pid: opened.pid,
         path: &path,
-        destination: destination_of(Path::new(&path)),
+    };
+    let env = Env {
+        view: shared.view.as_ref(),
+        destination: uploader_destination,
     };
     let host = ctx.host.upgrade();
     let alerts = handle_open(
         &ctx.detector,
-        shared.view.as_ref(),
-        dedup,
+        &env,
+        state,
         open,
         host.as_deref(),
         Instant::now(),
@@ -607,7 +743,7 @@ pub(crate) fn sync(
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{HashSet, VecDeque};
     use std::io::Write as _;
     use std::sync::atomic::AtomicU64;
     use std::sync::mpsc::sync_channel;
@@ -617,6 +753,7 @@ mod tests {
     use arc_swap::ArcSwap;
 
     use crate::dlp::config::load_settings;
+    use crate::dlp::extract::FileKind;
     use crate::dlp::policy::{load_policies, Destination};
     use crate::dlp_hook;
     use crate::models::ecs::EcsAlert;
@@ -626,14 +763,14 @@ mod tests {
     const POLICY: &str = "id: up\ntitle: IDs to uploader\nseverity: high\ntrigger: [opened_by_uploader]\ndestination: [fixed, removable]\ndetect:\n  thai_id: {}\n";
 
     fn detector_with(policy: &str) -> (Arc<DlpDetector>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("test fixture");
         let rules = dir.path().join("rules");
-        std::fs::create_dir(&rules).unwrap();
-        std::fs::write(rules.join("p.yml"), policy).unwrap();
+        std::fs::create_dir(&rules).expect("test fixture");
+        std::fs::write(rules.join("p.yml"), policy).expect("test fixture");
         let toml = dir.path().join("dlp.toml");
-        std::fs::write(&toml, "policies_path = \"rules\"\n").unwrap();
-        let settings = load_settings(&toml).unwrap();
-        let set = load_policies(&settings.policies_path).unwrap();
+        std::fs::write(&toml, "policies_path = \"rules\"\n").expect("test fixture");
+        let settings = load_settings(&toml).expect("test fixture");
+        let set = load_policies(&settings.policies_path).expect("test fixture");
         (Arc::new(DlpDetector::new(settings, set, [0x3Cu8; 32])), dir)
     }
 
@@ -669,58 +806,84 @@ mod tests {
             ("xl/sharedStrings.xml", shared.to_string()),
             ("xl/worksheets/sheet1.xml", sheet),
         ] {
-            w.start_file(name, SimpleFileOptions::default()).unwrap();
-            w.write_all(data.as_bytes()).unwrap();
+            w.start_file(name, SimpleFileOptions::default())
+                .expect("test fixture");
+            w.write_all(data.as_bytes()).expect("test fixture");
         }
-        w.finish().unwrap().into_inner()
+        w.finish().expect("test fixture").into_inner()
     }
 
-    /// pid -> image path; `uploader_pids` derives from it like the real view.
-    #[derive(Default)]
-    struct FakeView(Mutex<HashMap<u32, String>>);
+    /// Answers `identity_of` from a script: one answer per call, the last
+    /// one repeated. The first call is the capture at dequeue, the second
+    /// the re-query after classification.
+    struct FakeView(Mutex<VecDeque<Option<Opener>>>);
 
     impl FakeView {
-        fn with(pid: u32, image: &str) -> Self {
-            let v = Self::default();
-            v.set(pid, image);
-            v
-        }
-        fn set(&self, pid: u32, image: &str) {
-            self.0.lock().unwrap().insert(pid, image.to_string());
+        fn seq(answers: Vec<Option<Opener>>) -> Self {
+            Self(Mutex::new(answers.into()))
         }
     }
 
     impl ProcessView for FakeView {
-        fn uploader_pids(&self, uploaders: &[String]) -> HashSet<u32> {
-            self.0
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, image)| is_uploader(file_name(image), uploaders))
-                .map(|(pid, _)| *pid)
-                .collect()
+        fn uploader_pids(&self, _uploaders: &[String]) -> HashSet<u32> {
+            HashSet::new()
         }
-        fn image_of(&self, pid: u32) -> Option<String> {
-            self.0.lock().unwrap().get(&pid).cloned()
+        fn identity_of(&self, _pid: u32) -> Option<Opener> {
+            let mut answers = self.0.lock().expect("fake view lock");
+            if answers.len() > 1 {
+                answers.pop_front().flatten()
+            } else {
+                answers.front().cloned().flatten()
+            }
         }
     }
 
     const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    const EDGE: &str = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    const NOTEPAD: &str = r"C:\Windows\System32\notepad.exe";
+
+    fn opener(image: &str, start_time: Option<u64>) -> Option<Opener> {
+        Some(Opener {
+            image: image.to_string(),
+            start_time,
+        })
+    }
+
+    fn fixed(_: &Path) -> Option<Destination> {
+        Some(Destination::Fixed)
+    }
+
+    fn remote(_: &Path) -> Option<Destination> {
+        None
+    }
 
     fn sensitive_file() -> (tempfile::TempDir, String) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("patients.xlsx");
-        std::fs::write(&path, ids_xlsx()).unwrap();
-        let path = path.to_str().unwrap().to_string();
+        std::fs::write(&path, ids_xlsx()).expect("write xlsx");
+        let path = path.to_str().expect("utf-8 temp path").to_string();
         (dir, path)
     }
 
-    fn open(pid: u32, path: &str, destination: Destination) -> Open<'_> {
-        Open {
-            pid,
-            path,
+    /// One `handle_open` call for pid 42 with the given scripted view.
+    fn run(
+        d: &DlpDetector,
+        state: &mut OpenState,
+        answers: Vec<Option<Opener>>,
+        destination: fn(&Path) -> Option<Destination>,
+        path: &str,
+        now: Instant,
+    ) -> Vec<Alert> {
+        let view = FakeView::seq(answers);
+        let env = Env {
+            view: &view,
             destination,
-        }
+        };
+        handle_open(d, &env, state, Open { pid: 42, path }, None, now)
+    }
+
+    fn json(alert: &Alert) -> String {
+        serde_json::to_string(&EcsAlert::from(alert)).expect("serialize alert")
     }
 
     #[test]
@@ -762,111 +925,228 @@ mod tests {
     }
 
     #[test]
+    fn verdict_memo_expires_and_is_bounded() {
+        let mut memo = VerdictMemo::default();
+        let t0 = Instant::now();
+        let key = |n| (synthetic(n), 1u64, FileKind::Ooxml);
+        memo.insert(key(0), None, t0);
+        assert!(memo.get(&key(0), t0 + Duration::from_secs(59)).is_some());
+        assert!(memo.get(&key(0), t0 + Duration::from_secs(61)).is_none());
+        assert!(memo.get(&(synthetic(0), 2, FileKind::Ooxml), t0).is_none());
+        assert!(memo.get(&(synthetic(0), 1, FileKind::Plain), t0).is_none());
+        for n in 0..(MEMO_CAPACITY as u64 + 10) {
+            memo.insert(key(n), None, t0);
+        }
+        assert!(memo.len() <= MEMO_CAPACITY);
+    }
+
+    #[test]
     fn handle_open_alerts_once_for_sensitive_xlsx() {
         let (d, _g) = detector_with(POLICY);
         let (_dir, path) = sensitive_file();
-        let view = FakeView::with(42, CHROME);
-        let mut dedup = OpenDedup::default();
+        let mut state = OpenState::default();
         let now = Instant::now();
-        let alerts = handle_open(
-            &d,
-            &view,
-            &mut dedup,
-            open(42, &path, Destination::Fixed),
-            None,
-            now,
-        );
+        let chrome = || vec![opener(CHROME, Some(1))];
+        let alerts = run(&d, &mut state, chrome(), fixed, &path, now);
         assert_eq!(alerts.len(), 1);
         let alert = &alerts[0];
         assert_eq!(alert.engine, DetectionEngine::Dlp);
-        let dlp = alert.match_details.as_ref().unwrap().dlp.as_ref().unwrap();
+        let dlp = alert
+            .match_details
+            .as_ref()
+            .and_then(|m| m.dlp.as_ref())
+            .expect("dlp details");
         assert_eq!(dlp.trigger, "opened_by_uploader");
         assert_eq!(dlp.destination, "fixed");
         assert_eq!(dlp.policy_id, "up");
-        let json = serde_json::to_string(&EcsAlert::from(alert)).unwrap();
+        let json = json(alert);
         for i in 0..3 {
             assert!(!json.contains(&valid_id(10 + i)), "alert leaked a raw ID");
         }
         assert!(json.contains("patients.xlsx"));
-        let again = handle_open(
+        let again = run(
             &d,
-            &view,
-            &mut dedup,
-            open(42, &path, Destination::Fixed),
-            None,
+            &mut state,
+            chrome(),
+            fixed,
+            &path,
             now + Duration::from_secs(5),
         );
         assert!(again.is_empty(), "second open within 10 min must not alert");
     }
 
     #[test]
+    fn handle_open_alerts_when_uploader_exited_before_classify() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let answers = vec![opener(CHROME, Some(1)), None];
+        let alerts = run(&d, &mut state, answers, fixed, &path, Instant::now());
+        assert_eq!(alerts.len(), 1, "an exited opener must still alert");
+        assert!(json(&alerts[0]).contains("chrome.exe"));
+    }
+
+    #[test]
+    fn handle_open_attributes_captured_opener_after_pid_reuse() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let answers = vec![opener(CHROME, Some(1)), opener(NOTEPAD, Some(2))];
+        let alerts = run(&d, &mut state, answers, fixed, &path, Instant::now());
+        assert_eq!(alerts.len(), 1);
+        let json = json(&alerts[0]);
+        assert!(json.contains("chrome.exe") && !json.contains("notepad.exe"));
+    }
+
+    #[test]
+    fn handle_open_without_start_key_falls_back_to_recheck() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let gone = vec![opener(CHROME, None), None];
+        let alerts = run(
+            &d,
+            &mut OpenState::default(),
+            gone,
+            fixed,
+            &path,
+            Instant::now(),
+        );
+        assert!(alerts.is_empty());
+        let still = vec![opener(CHROME, None), opener(CHROME, None)];
+        let alerts = run(
+            &d,
+            &mut OpenState::default(),
+            still,
+            fixed,
+            &path,
+            Instant::now(),
+        );
+        assert_eq!(alerts.len(), 1);
+    }
+
+    #[test]
     fn handle_open_skips_pid_no_longer_uploader() {
         let (d, _g) = detector_with(POLICY);
         let (_dir, path) = sensitive_file();
-        let mut dedup = OpenDedup::default();
-        let reused = FakeView::with(42, r"C:\Windows\System32\notepad.exe");
-        let alerts = handle_open(
-            &d,
-            &reused,
-            &mut dedup,
-            open(42, &path, Destination::Fixed),
-            None,
-            Instant::now(),
-        );
-        assert!(alerts.is_empty());
+        let mut state = OpenState::default();
+        let reused = vec![opener(NOTEPAD, Some(2))];
+        assert!(run(&d, &mut state, reused, fixed, &path, Instant::now()).is_empty());
+        let gone = vec![None];
+        assert!(run(&d, &mut state, gone, fixed, &path, Instant::now()).is_empty());
         assert_eq!(
             d.counters().snapshot().scanned,
-            1,
-            "the image re-check runs after classification"
+            0,
+            "a non-uploader at dequeue is dropped before reading"
         );
-        let gone = FakeView::default();
-        let alerts = handle_open(
-            &d,
-            &gone,
-            &mut dedup,
-            open(42, &path, Destination::Fixed),
-            None,
-            Instant::now(),
-        );
-        assert!(alerts.is_empty());
     }
 
     #[test]
     fn handle_open_skips_non_local_destination() {
         let (d, _g) = detector_with(POLICY);
         let (_dir, path) = sensitive_file();
-        let view = FakeView::with(42, CHROME);
-        let mut dedup = OpenDedup::default();
-        let alerts = handle_open(
-            &d,
-            &view,
-            &mut dedup,
-            open(42, &path, Destination::Any),
-            None,
-            Instant::now(),
-        );
+        let mut state = OpenState::default();
+        let answers = vec![opener(CHROME, Some(1))];
+        let alerts = run(&d, &mut state, answers, remote, &path, Instant::now());
         assert!(alerts.is_empty());
         let s = d.counters().snapshot();
         assert_eq!(s.skipped_destination, 1);
-        assert_eq!(s.scanned, 0, "non-local file must not be read");
+        assert_eq!(s.scanned, 0, "a remote file must not be read");
+    }
+
+    #[test]
+    fn unresolvable_destination_still_classifies() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let answers = vec![opener(CHROME, Some(1))];
+        let real = crate::dlp::destination::uploader_destination;
+        let alerts = run(&d, &mut state, answers, real, &path, Instant::now());
+        assert_eq!(alerts.len(), 1, "an unknown volume type fails closed");
+        let dlp = alerts[0]
+            .match_details
+            .as_ref()
+            .and_then(|m| m.dlp.as_ref())
+            .expect("dlp details");
+        assert_eq!(dlp.destination, "fixed");
     }
 
     #[test]
     fn handle_open_counts_unreadable_file() {
         let (d, g) = detector_with(POLICY);
         let missing = g.path().join("gone.xlsx");
-        let view = FakeView::with(42, CHROME);
-        let mut dedup = OpenDedup::default();
-        let alerts = handle_open(
-            &d,
-            &view,
-            &mut dedup,
-            open(42, missing.to_str().unwrap(), Destination::Fixed),
-            None,
-            Instant::now(),
-        );
-        assert!(alerts.is_empty());
+        let missing = missing.to_str().expect("utf-8 temp path");
+        let mut state = OpenState::default();
+        let answers = vec![opener(CHROME, Some(1))];
+        assert!(run(&d, &mut state, answers, fixed, missing, Instant::now()).is_empty());
         assert_eq!(d.counters().snapshot().uploader_open_failed, 1);
+    }
+
+    #[test]
+    fn repeat_open_of_same_identity_skips_reread() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let now = Instant::now();
+        let first = run(
+            &d,
+            &mut state,
+            vec![opener(CHROME, Some(1))],
+            fixed,
+            &path,
+            now,
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 0);
+        let edge = run(
+            &d,
+            &mut state,
+            vec![opener(EDGE, Some(2))],
+            fixed,
+            &path,
+            now,
+        );
+        assert_eq!(edge.len(), 1, "a different uploader must still alert");
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 1);
+        let repeat = run(
+            &d,
+            &mut state,
+            vec![opener(CHROME, Some(1))],
+            fixed,
+            &path,
+            now,
+        );
+        assert!(repeat.is_empty());
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 2);
+    }
+
+    #[test]
+    fn changed_size_or_mtime_rereads() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let now = Instant::now();
+        let chrome = || vec![opener(CHROME, Some(1))];
+        assert_eq!(run(&d, &mut state, chrome(), fixed, &path, now).len(), 1);
+        let mut grown = ids_xlsx();
+        grown.extend_from_slice(b"trailing");
+        std::fs::write(&path, grown).expect("rewrite larger");
+        run(&d, &mut state, chrome(), fixed, &path, now);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 0, "size change");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open for set_modified");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        file.set_modified(old).expect("set mtime");
+        drop(file);
+        run(&d, &mut state, chrome(), fixed, &path, now);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 0, "mtime change");
+        run(&d, &mut state, chrome(), fixed, &path, now);
+        assert_eq!(
+            d.counters().snapshot().uploader_memo_hit,
+            1,
+            "unchanged file"
+        );
     }
 
     #[test]
@@ -898,7 +1178,7 @@ mod tests {
     struct Capture(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Capture {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
+            self.0.lock().expect("capture lock").extend_from_slice(b);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -928,7 +1208,7 @@ mod tests {
     }
 
     fn log(cap: &Capture) -> String {
-        String::from_utf8_lossy(&cap.0.lock().unwrap()).to_string()
+        String::from_utf8_lossy(&cap.0.lock().expect("capture lock")).to_string()
     }
 
     #[test]
