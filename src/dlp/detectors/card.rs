@@ -64,27 +64,24 @@ pub(crate) fn find_cards(text: &str, keywords: &[String]) -> Vec<Finding> {
                 break;
             }
         }
-        let mut total = 0;
         let mut matched = None;
-        for &(s, e) in &groups {
-            total += e - s;
-            if total > 19 {
-                break;
-            }
-            if total >= 13 {
-                let digits: String = groups
-                    .iter()
-                    .take_while(|g| g.0 <= s)
-                    .flat_map(|&(gs, ge)| text[gs..ge].chars())
-                    .collect();
-                if iin_ok(&digits) && luhn_ok(&digits) {
-                    matched = Some((digits, e));
+        'search: for si in 0..groups.len() {
+            let mut total = 0;
+            let mut digits = String::new();
+            for &(gs, ge) in &groups[si..] {
+                total += ge - gs;
+                if total > 19 {
                     break;
+                }
+                digits.push_str(&text[gs..ge]);
+                if total >= 13 && iin_ok(&digits) && luhn_ok(&digits) {
+                    matched = Some((digits, groups[si].0, ge));
+                    break 'search;
                 }
             }
         }
-        if let Some((digits, end)) = matched {
-            let confidence = if keyword_near_bytes(text, i, end, &kws, WINDOW) {
+        if let Some((digits, start, end)) = matched {
+            let confidence = if keyword_near_bytes(text, start, end, &kws, WINDOW) {
                 Confidence::High
             } else {
                 Confidence::Low
@@ -125,6 +122,15 @@ mod tests {
         let s = "9111111111111110";
         assert!(luhn_ok(s));
         assert!(find_cards(s, &kw()).is_empty());
+    }
+
+    #[test]
+    fn card_after_preceding_number_found() {
+        for t in ["2024-01-15 4111111111111111", "ref 12 4111 1111 1111 1111"] {
+            let f = find_cards(t, &kw());
+            assert_eq!(f.len(), 1, "{t}");
+            assert_eq!(f[0].value, "4111111111111111");
+        }
     }
 
     #[test]
