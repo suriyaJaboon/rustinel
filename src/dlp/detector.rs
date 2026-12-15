@@ -157,6 +157,29 @@ impl DlpDetector {
         Ok(verdict)
     }
 
+    /// `classify` for the artifact pipeline, bounded by the classifier's own
+    /// budget. A failure is already counted; it is logged without content
+    /// and yields no verdict, so it never affects the other consumers.
+    pub(crate) fn classify_artifact(
+        &self,
+        identity: Option<&FileIdentity>,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Option<Arc<DlpVerdict>> {
+        match self.classify(identity, path, bytes, Instant::now() + CLASSIFY_BUDGET) {
+            Ok(verdict) => Some(verdict),
+            Err(error) => {
+                tracing::debug!(
+                    target: "dlp",
+                    file = %path.display(),
+                    error = %error,
+                    "DLP classification did not complete"
+                );
+                None
+            }
+        }
+    }
+
     fn run(
         &self,
         kind: FileKind,

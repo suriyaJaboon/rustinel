@@ -30,6 +30,7 @@ const LAYERS: &[&[&str]] = &[
     &["normalizer"],
     // Detectors, sinks, and workers.
     &["memory", "alerts", "response", "ioc", "scanner", "capture"],
+    &["dlp"], // softnix-dlp: a detector, below `engine` and `artifact`
     &["engine"],
     // Pipeline stages between the engine and artifact resolution.
     &["stages"],
@@ -37,7 +38,6 @@ const LAYERS: &[&[&str]] = &[
     // Features built on the pipeline.
     &[
         "reload", "replay", "platform", "service", "rules", "cli", "update",
-        "dlp", // softnix-dlp
     ],
     &["doctor", "setup"],
     // Wiring. Nothing below may import it.

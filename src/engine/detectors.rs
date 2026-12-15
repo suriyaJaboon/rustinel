@@ -16,6 +16,7 @@ pub struct DetectorStore {
     ioc: ArcSwap<IocEngine>,
     yara_generation: AtomicU64,
     yara_subscribers: Mutex<Vec<YaraSwapSubscriber>>,
+    dlp: arc_swap::ArcSwapOption<crate::dlp::detector::DlpDetector>, // softnix-dlp
 }
 
 /// Called with the new generation once a YARA swap has committed.
@@ -29,6 +30,7 @@ impl DetectorStore {
             ioc: ArcSwap::from(ioc),
             yara_generation: AtomicU64::new(0),
             yara_subscribers: Mutex::new(Vec::new()),
+            dlp: arc_swap::ArcSwapOption::empty(), // softnix-dlp
         })
     }
 
@@ -89,6 +91,17 @@ impl DetectorStore {
 
     pub(crate) fn swap_ioc(&self, ioc: Arc<IocEngine>) {
         self.ioc.store(ioc);
+    }
+
+    // softnix-dlp: `None` means DLP is disabled.
+    pub(crate) fn dlp(&self) -> Option<Arc<crate::dlp::detector::DlpDetector>> {
+        self.dlp.load_full()
+    }
+
+    // softnix-dlp: the runtime starts calling this when it loads dlp.toml.
+    #[allow(dead_code)]
+    pub(crate) fn swap_dlp(&self, detector: Option<Arc<crate::dlp::detector::DlpDetector>>) {
+        self.dlp.store(detector);
     }
 }
 

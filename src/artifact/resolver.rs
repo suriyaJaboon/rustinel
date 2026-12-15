@@ -762,10 +762,17 @@ impl ArtifactResolver {
                 ResolveError::Read(error)
             })?
         {
+            // softnix-dlp: classify only; no stores, YARA, IOC or PE.
+            if plan.needs.dlp {
+                return self.resolve_dlp_only(target, &mut file, size, artifact);
+            }
             return Ok(artifact);
         }
 
         let mut missing = plan.needs;
+        // softnix-dlp: drop the DLP need when the detector is gone or the
+        // type or size does not qualify.
+        missing.dlp = missing.dlp && self.dlp_qualifies(&target.path, size).is_some();
         {
             let mut stores = self
                 .state
@@ -937,7 +944,7 @@ impl ArtifactResolver {
 
         // Digests alone never need the whole file in memory: hash it in
         // chunks from this same handle.
-        let needs_bytes = missing.imphash || missing.yara;
+        let needs_bytes = missing.imphash || missing.yara || missing.dlp; // softnix-dlp
         let mut bytes = Vec::new();
         let mut streamed = None;
         if !needs_bytes {
@@ -1098,6 +1105,12 @@ impl ArtifactResolver {
             self.record_deadline(deadline_recorded);
             return Err(ResolveError::Deadline(plan.deadline));
         }
+        // softnix-dlp: a failed classification yields no verdict, not an error.
+        if missing.dlp {
+            if let Some(dlp) = self.dlp_qualifies(&target.path, size) {
+                artifact.dlp = dlp.classify_artifact(Some(&identity), &target.path, &bytes);
+            }
+        }
 
         let mut stores = self
             .state
@@ -1160,6 +1173,48 @@ impl ArtifactResolver {
             hasher.update(&buf[..read]);
         }
         Ok(hasher.finish())
+    }
+
+    // softnix-dlp: the live DLP detector when it accepts this file's type and size.
+    fn dlp_qualifies(
+        &self,
+        path: &Path,
+        size: u64,
+    ) -> Option<Arc<crate::dlp::detector::DlpDetector>> {
+        let dlp = self.runtime.detectors.as_ref()?.dlp()?;
+        dlp.qualifies(path, size).then_some(dlp)
+    }
+
+    // softnix-dlp: a written file the upstream gate rejects is read for DLP
+    // alone. Nothing is stored and no other consumer runs.
+    fn resolve_dlp_only(
+        &self,
+        target: &ArtifactTarget,
+        file: &mut File,
+        size: u64,
+        mut artifact: Artifact,
+    ) -> Result<Artifact, ResolveError> {
+        let Some(dlp) = self.dlp_qualifies(&target.path, size) else {
+            return Ok(artifact);
+        };
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(dlp.max_read_bytes().saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                self.state
+                    .counters
+                    .read_failed
+                    .fetch_add(1, Ordering::Relaxed);
+                ResolveError::Read(error)
+            })?;
+        let identity = artifact.identity.clone();
+        if identity.is_none() || file_identity::from_file(file) != identity {
+            return Err(self.identity_error());
+        }
+        if bytes.len() as u64 <= dlp.max_read_bytes() {
+            artifact.dlp = dlp.classify_artifact(identity.as_ref(), &target.path, &bytes);
+        }
+        Ok(artifact)
     }
 
     fn record_deadline(&self, recorded: &AtomicBool) {
