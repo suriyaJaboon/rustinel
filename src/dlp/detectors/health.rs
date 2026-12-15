@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::text::{term_within, window_bounds};
+use super::text::{normalize_thai_digits, term_within, window_bounds};
 use super::{Confidence, DetectorKind, Finding};
 
 const WINDOW: usize = 300;
@@ -28,6 +28,8 @@ fn bad_neighbor(c: char) -> bool {
 }
 
 pub(crate) fn find_health(text: &str) -> Vec<Finding> {
+    let text = normalize_thai_digits(text);
+    let text: &str = &text;
     let terms: Vec<(usize, usize)> = TERMS
         .find_iter(text)
         .map(|m| (m.start(), m.end()))
@@ -84,6 +86,14 @@ mod tests {
         assert_eq!(f[0].confidence, Confidence::High);
         let f = find_health("undiagnosis J45.9");
         assert_eq!(f[0].confidence, Confidence::Low);
+    }
+
+    #[test]
+    fn health_normalizes_thai_digits() {
+        let f = find_health("HN ๑๒๓๔๕๖๗ J๔๕.๙");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].confidence, Confidence::High);
+        assert_eq!(f[0].value, "J45.9");
     }
 
     #[test]
