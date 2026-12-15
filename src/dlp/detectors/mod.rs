@@ -4,16 +4,31 @@ use std::fmt;
 use std::sync::Arc;
 
 pub(crate) mod card;
+pub(crate) mod custom;
+pub(crate) mod email;
+pub(crate) mod health;
 pub(crate) mod keyword;
 pub(crate) mod text;
+pub(crate) mod thai_address;
 pub(crate) mod thai_id;
+pub(crate) mod thai_phone;
 
 #[allow(unused_imports)]
 pub(crate) use card::find_cards;
 #[allow(unused_imports)]
+pub(crate) use custom::CustomPattern;
+#[allow(unused_imports)]
+pub(crate) use email::find_emails;
+#[allow(unused_imports)]
+pub(crate) use health::find_health;
+#[allow(unused_imports)]
 pub(crate) use keyword::find_keywords;
 #[allow(unused_imports)]
+pub(crate) use thai_address::find_thai_addresses;
+#[allow(unused_imports)]
 pub(crate) use thai_id::find_thai_ids;
+#[allow(unused_imports)]
+pub(crate) use thai_phone::find_thai_phones;
 
 /// Default keywords that raise a Thai national ID match to high confidence.
 pub(crate) const DEFAULT_ID_KEYWORDS: &[&str] = &[
@@ -85,5 +100,26 @@ impl fmt::Debug for Finding {
             .field("confidence", &self.confidence)
             .field("value", &"<redacted>")
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::*;
+    use crate::dlp::verdict::DlpVerdict;
+
+    #[test]
+    fn address_and_health_have_no_samples() {
+        let mut findings = find_thai_addresses("ต.บางรัก อ.เมือง จ.นนทบุรี 11000");
+        findings.extend(find_health("J45.9"));
+        findings.extend(find_emails("a@example.com"));
+        let v = DlpVerdict::from_findings(findings, &[1u8; 32]);
+        assert!(v
+            .samples
+            .iter()
+            .all(|s| s.kind != "thai_address" && s.kind != "health"));
+        assert_eq!(v.count_at_least("thai_address", Confidence::High), 1);
+        assert_eq!(v.count_at_least("health", Confidence::Low), 1);
+        assert_eq!(v.samples.iter().filter(|s| s.kind == "email").count(), 1);
     }
 }

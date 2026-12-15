@@ -75,6 +75,35 @@ pub(crate) fn keyword_near_bytes(
     lowered_keywords.iter().any(|k| window.contains(k.as_str()))
 }
 
+/// Byte bounds `[lo, hi)` of the proximity window around `[start, end)`.
+pub(crate) fn window_bounds(
+    text: &str,
+    start: usize,
+    end: usize,
+    window_chars: usize,
+) -> (usize, usize) {
+    let lo = text[..start]
+        .char_indices()
+        .rev()
+        .take(window_chars)
+        .last()
+        .map_or(start, |(b, _)| b);
+    let hi = text[end..]
+        .char_indices()
+        .nth(window_chars)
+        .map_or(text.len(), |(b, _)| end + b);
+    (lo, hi)
+}
+
+/// True when a term range (sorted by start) lies entirely inside `[lo, hi)`.
+pub(crate) fn term_within(terms: &[(usize, usize)], lo: usize, hi: usize) -> bool {
+    let first = terms.partition_point(|(s, _)| *s < lo);
+    terms[first..]
+        .iter()
+        .take_while(|(s, _)| *s < hi)
+        .any(|(_, e)| *e <= hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
