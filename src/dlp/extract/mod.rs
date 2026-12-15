@@ -362,8 +362,31 @@ mod tests {
         let sheet = "<worksheet><c><f>A1</f><v>1103702071811</v></c></worksheet>";
         let z = deflated(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
         let out = ooxml(&z).unwrap();
-        assert!(out.contains("1103702071811"), "{out:?}");
-        assert!(!out.contains("A1"), "{out:?}");
+        assert!(!out.contains("A11103702071811"), "{out:?}");
+        assert!(
+            out.split_whitespace().any(|t| t == "1103702071811"),
+            "{out:?}"
+        );
+        assert!(out.split_whitespace().any(|t| t == "A1"), "{out:?}");
+    }
+
+    #[test]
+    fn ooxml_formula_literal_without_cached_value_is_kept() {
+        for f in [
+            "&quot;1103702071811&quot;",
+            "CONCAT(&quot;1103702071811&quot;)",
+        ] {
+            let sheet = format!("<worksheet><c><f>{f}</f></c></worksheet>");
+            let z = deflated(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+            let out = ooxml(&z).unwrap();
+            assert!(out.contains("1103702071811"), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn ooxml_f_element_outside_worksheets_is_ordinary_text() {
+        let out = ooxml(&docx("<w:p><f>ab</f>cd</w:p>")).unwrap();
+        assert!(out.contains("abcd"), "{out:?}");
     }
 
     #[test]

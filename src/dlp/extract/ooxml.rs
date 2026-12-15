@@ -60,7 +60,12 @@ pub(super) fn extract(bytes: &[u8], limits: &ExtractLimits) -> Result<String, Ex
         if ratio_exceeded(entry.size(), compressed, limits.max_ratio) {
             return Err(ExtractError::LimitHit("ratio"));
         }
-        let mut parser = XmlText::default();
+        let mut parser = XmlText {
+            formulas: entry
+                .name()
+                .is_ok_and(|n| n.to_ascii_lowercase().starts_with("xl/worksheets/")),
+            ..XmlText::default()
+        };
         let mut buf = vec![0u8; CHUNK];
         let mut read_here: u64 = 0;
         loop {
@@ -136,8 +141,9 @@ enum State {
 #[derive(Default)]
 struct XmlText {
     state: State,
-    /// Inside `<f>`: formula text is not content and would glue to cached values.
-    in_formula: bool,
+    /// Worksheet part: `<f>` holds formula text, kept as its own segment so it
+    /// neither glues onto the cached value nor disappears.
+    formulas: bool,
 }
 
 fn is_break_tag(name: &[u8]) -> bool {
@@ -176,9 +182,7 @@ const NEW_TAG: State = State::Tag {
 
 impl XmlText {
     fn emit(&self, out: &mut Vec<u8>, bytes: &[u8]) {
-        if !self.in_formula {
-            out.extend_from_slice(bytes);
-        }
+        out.extend_from_slice(bytes);
     }
 
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
@@ -228,16 +232,15 @@ impl XmlText {
                             State::Cdata { brackets: 0 }
                         } else if close {
                             let self_closing = last == b'/';
-                            if is_break_tag(&name) && !self_closing && !self.in_formula {
+                            if is_break_tag(&name) && !self_closing {
                                 out.push(b'\n');
                             }
-                            if is_space_tag(&name) && !self.in_formula {
+                            if is_space_tag(&name)
+                                || (self.formulas
+                                    && (name == b"f" || name == b"/f")
+                                    && !self_closing)
+                            {
                                 out.push(b' ');
-                            }
-                            if name == b"f" && !self_closing {
-                                self.in_formula = true;
-                            } else if name == b"/f" {
-                                self.in_formula = false;
                             }
                             State::Text
                         } else {
@@ -264,9 +267,7 @@ impl XmlText {
                 },
                 State::Cdata { brackets } => match b {
                     b'>' if brackets >= 2 => {
-                        if !self.in_formula {
-                            out.truncate(out.len().saturating_sub(2));
-                        }
+                        out.truncate(out.len().saturating_sub(2));
                         State::Text
                     }
                     b']' => {
