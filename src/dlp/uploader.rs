@@ -179,14 +179,16 @@ impl OpenDedup {
     }
 }
 
-type MemoKey = (FileIdentity, u64, FileKind);
+type MemoKey = (FileIdentity, i64, u64, FileKind);
 
 /// Verdicts of recently classified files, so repeated opens of one
 /// unchanged file are not re-read and re-hashed. Keyed by the full file
-/// identity (object, size, mtime, ctime), the policy generation and the
-/// extraction kind (a hard link with another extension parses differently).
-/// `None` records a deterministic extraction failure. Entries live 60 s; at
-/// most 1024 are held.
+/// identity (object, size, mtime, ctime), the file's USN, the policy
+/// generation and the extraction kind (a hard link with another extension
+/// parses differently). Size and times can be forged from user mode; the
+/// USN cannot, so a file without one is never memoized. `None` records a
+/// deterministic extraction failure. Entries live 60 s; at most 1024 are
+/// held.
 #[derive(Debug, Default)]
 pub(crate) struct VerdictMemo {
     map: HashMap<MemoKey, (Option<Arc<DlpVerdict>>, Instant)>,
@@ -234,6 +236,8 @@ pub(crate) struct Env<'a> {
     pub(crate) view: &'a dyn ProcessView,
     /// Destination of a path; `None` when it is remote.
     pub(crate) destination: fn(&Path) -> Option<Destination>,
+    /// Update sequence number of an open file; `None` disables the memo.
+    pub(crate) usn: fn(&File) -> Option<i64>,
 }
 
 /// One uploader open, with its path already in DOS form.
@@ -292,6 +296,66 @@ fn final_path(file: &File) -> Option<String> {
 
 #[cfg(not(windows))]
 fn final_path(_file: &File) -> Option<String> {
+    None
+}
+
+/// The `Usn` of a `USN_RECORD_V2` in `buf`, of which `returned` bytes were
+/// written. `None` for a short or foreign record, and for USN 0, which a
+/// file has when the change journal is not recording it.
+// Called only by the Windows `file_usn`; unit-tested on every OS.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn usn_from_record(buf: &[u8], returned: usize) -> Option<i64> {
+    // RecordLength u32 @0, MajorVersion u16 @4, ..., Usn i64 @24.
+    const USN_END: usize = 32;
+    let record = buf.get(..returned)?;
+    let major = u16::from_le_bytes(record.get(4..6)?.try_into().ok()?);
+    let usn = i64::from_le_bytes(record.get(24..USN_END)?.try_into().ok()?);
+    (major == 2 && usn > 0).then_some(usn)
+}
+
+/// The file's update sequence number from the NTFS change journal. User
+/// mode cannot set it, and it advances on every change.
+#[cfg(windows)]
+fn file_usn(file: &File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Ioctl::{FSCTL_READ_FILE_USN_DATA, READ_FILE_USN_DATA};
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    // A `USN_RECORD_V2` header (60 bytes) plus a 255-unit file name, rounded up.
+    const USN_BUFFER_BYTES: usize = 1024;
+
+    let input = READ_FILE_USN_DATA {
+        MinMajorVersion: 2,
+        MaxMajorVersion: 2,
+    };
+    let input_len = u32::try_from(std::mem::size_of::<READ_FILE_USN_DATA>()).ok()?;
+    let mut out = [0u8; USN_BUFFER_BYTES];
+    let out_len = u32::try_from(out.len()).ok()?;
+    let mut returned = 0u32;
+    // SAFETY: the handle is borrowed from `file`, which outlives the call;
+    // `input` and `out` are live locals whose sizes are the lengths passed,
+    // and `returned` is a live out-pointer. No OVERLAPPED: the handle is
+    // synchronous.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            FSCTL_READ_FILE_USN_DATA,
+            Some((&input as *const READ_FILE_USN_DATA).cast()),
+            input_len,
+            Some(out.as_mut_ptr().cast()),
+            out_len,
+            Some(std::ptr::addr_of_mut!(returned)),
+            None,
+        )
+    }
+    .ok()?;
+    usn_from_record(&out, usize::try_from(returned).ok()?)
+}
+
+/// No change journal elsewhere, so the memo is never used.
+#[cfg(not(windows))]
+fn file_usn(_file: &File) -> Option<i64> {
     None
 }
 
@@ -390,7 +454,11 @@ pub(crate) fn handle_open(
     let Some(kind) = extract::kind_for(Path::new(path)) else {
         return Vec::new();
     };
-    let memo_key = file_identity::from_file(&file).map(|id| (id, detector.generation(), kind));
+    // Taken before the read; the memo is used only with a USN.
+    let usn = (env.usn)(&file);
+    let memo_key = file_identity::from_file(&file)
+        .zip(usn)
+        .map(|(id, usn)| (id, usn, detector.generation(), kind));
     let memoized = memo_key.as_ref().and_then(|k| state.memo.get(k, now));
     let (identity, verdict) = if let (Some(entry), Some(key)) = (memoized, &memo_key) {
         DlpCounters::bump(&counters.uploader_memo_hit);
@@ -416,12 +484,13 @@ pub(crate) fn handle_open(
         let Some(after) = file_identity::from_file(&file) else {
             return failed("no file identity");
         };
+        let usn_after = (env.usn)(&file);
         drop(file);
         let deadline = Instant::now() + CLASSIFY_BUDGET;
         let result = detector.classify(Some(&after), Path::new(path), &bytes, deadline);
         drop(bytes);
         // Memoize only what was read from an unchanged file.
-        let memo_key = memo_key.filter(|k| k.0 == after);
+        let memo_key = memo_key.filter(|k| k.0 == after && Some(k.1) == usn_after);
         match result {
             Ok(verdict) => {
                 if let Some(key) = memo_key {
@@ -672,6 +741,7 @@ fn process(shared: &Shared, state: &mut OpenState, opened: &OpenedFile) {
     let env = Env {
         view: shared.view.as_ref(),
         destination: uploader_destination,
+        usn: file_usn,
     };
     let host = ctx.host.upgrade();
     let alerts = handle_open(
@@ -857,6 +927,18 @@ mod tests {
         None
     }
 
+    fn usn_one(_: &File) -> Option<i64> {
+        Some(1)
+    }
+
+    fn usn_two(_: &File) -> Option<i64> {
+        Some(2)
+    }
+
+    fn no_usn(_: &File) -> Option<i64> {
+        None
+    }
+
     fn sensitive_file() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("patients.xlsx");
@@ -865,7 +947,8 @@ mod tests {
         (dir, path)
     }
 
-    /// One `handle_open` call for pid 42 with the given scripted view.
+    /// One `handle_open` call for pid 42 with the given scripted view and
+    /// a constant file USN of 1.
     fn run(
         d: &DlpDetector,
         state: &mut OpenState,
@@ -874,10 +957,23 @@ mod tests {
         path: &str,
         now: Instant,
     ) -> Vec<Alert> {
+        run_usn(d, state, answers, destination, usn_one, path, now)
+    }
+
+    fn run_usn(
+        d: &DlpDetector,
+        state: &mut OpenState,
+        answers: Vec<Option<Opener>>,
+        destination: fn(&Path) -> Option<Destination>,
+        usn: fn(&File) -> Option<i64>,
+        path: &str,
+        now: Instant,
+    ) -> Vec<Alert> {
         let view = FakeView::seq(answers);
         let env = Env {
             view: &view,
             destination,
+            usn,
         };
         handle_open(d, &env, state, Open { pid: 42, path }, None, now)
     }
@@ -928,12 +1024,19 @@ mod tests {
     fn verdict_memo_expires_and_is_bounded() {
         let mut memo = VerdictMemo::default();
         let t0 = Instant::now();
-        let key = |n| (synthetic(n), 1u64, FileKind::Ooxml);
+        let key = |n| (synthetic(n), 7i64, 1u64, FileKind::Ooxml);
         memo.insert(key(0), None, t0);
         assert!(memo.get(&key(0), t0 + Duration::from_secs(59)).is_some());
         assert!(memo.get(&key(0), t0 + Duration::from_secs(61)).is_none());
-        assert!(memo.get(&(synthetic(0), 2, FileKind::Ooxml), t0).is_none());
-        assert!(memo.get(&(synthetic(0), 1, FileKind::Plain), t0).is_none());
+        assert!(memo
+            .get(&(synthetic(0), 8, 1, FileKind::Ooxml), t0)
+            .is_none());
+        assert!(memo
+            .get(&(synthetic(0), 7, 2, FileKind::Ooxml), t0)
+            .is_none());
+        assert!(memo
+            .get(&(synthetic(0), 7, 1, FileKind::Plain), t0)
+            .is_none());
         for n in 0..(MEMO_CAPACITY as u64 + 10) {
             memo.insert(key(n), None, t0);
         }
@@ -1147,6 +1250,87 @@ mod tests {
             1,
             "unchanged file"
         );
+    }
+
+    #[test]
+    fn memo_requires_usn() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let now = Instant::now();
+        let chrome = || vec![opener(CHROME, Some(1))];
+        let first = run_usn(&d, &mut state, chrome(), fixed, no_usn, &path, now);
+        assert_eq!(first.len(), 1);
+        run_usn(&d, &mut state, chrome(), fixed, no_usn, &path, now);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 0);
+        assert_eq!(state.memo.len(), 0, "nothing is memoized without a USN");
+    }
+
+    #[test]
+    fn usn_change_rereads_even_with_same_metadata() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let now = Instant::now();
+        let chrome = || vec![opener(CHROME, Some(1))];
+        run_usn(&d, &mut state, chrome(), fixed, usn_one, &path, now);
+        run_usn(&d, &mut state, chrome(), fixed, usn_two, &path, now);
+        assert_eq!(
+            d.counters().snapshot().uploader_memo_hit,
+            0,
+            "a new USN must re-read even when size and times match"
+        );
+        run_usn(&d, &mut state, chrome(), fixed, usn_two, &path, now);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 1);
+    }
+
+    #[test]
+    fn same_usn_hits_memo() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let mut state = OpenState::default();
+        let now = Instant::now();
+        let first = run_usn(
+            &d,
+            &mut state,
+            vec![opener(CHROME, Some(1))],
+            fixed,
+            usn_two,
+            &path,
+            now,
+        );
+        assert_eq!(first.len(), 1);
+        let edge = run_usn(
+            &d,
+            &mut state,
+            vec![opener(EDGE, Some(2))],
+            fixed,
+            usn_two,
+            &path,
+            now,
+        );
+        assert_eq!(edge.len(), 1);
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 1);
+    }
+
+    #[test]
+    fn usn_from_record_rejects_short_and_unjournaled() {
+        assert_eq!(usn_from_record(&[], 0), None);
+        let mut record = vec![0u8; 64];
+        record[4..6].copy_from_slice(&2u16.to_le_bytes());
+        record[24..32].copy_from_slice(&0x1234i64.to_le_bytes());
+        assert_eq!(usn_from_record(&record, 64), Some(0x1234));
+        assert_eq!(usn_from_record(&record, 31), None, "short record");
+        assert_eq!(
+            usn_from_record(&record, 200),
+            None,
+            "claimed length beyond buffer"
+        );
+        let mut v3 = record.clone();
+        v3[4..6].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(usn_from_record(&v3, 64), None, "only V2 was requested");
+        record[24..32].copy_from_slice(&0i64.to_le_bytes());
+        assert_eq!(usn_from_record(&record, 64), None, "journal inactive");
     }
 
     #[test]
