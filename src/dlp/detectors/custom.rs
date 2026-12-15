@@ -36,6 +36,10 @@ impl CustomPattern {
         })
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn find(&self, text: &str) -> Vec<Finding> {
         let text = normalize_thai_digits(text);
         let text: &str = &text;

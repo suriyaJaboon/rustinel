@@ -14,24 +14,23 @@ pub(crate) fn destination_from_drive_type(kind: u32) -> Destination {
     }
 }
 
+/// Resolves the volume mount point of `path` (drive letter, volume GUID or
+/// folder mount point) and classifies its drive type. Resolution failure
+/// yields `Any`. Windows-only; not compiled on other hosts.
 #[cfg(windows)]
 pub(crate) fn destination_of(path: &Path) -> Destination {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
 
-    let Some(std::path::Component::Prefix(prefix)) = path.components().next() else {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = [0u16; 261];
+    // SAFETY: `wide` is NUL-terminated and `root` is a writable buffer; both
+    // outlive the call.
+    if unsafe { GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root) }.is_err() {
         return Destination::Any;
-    };
-    let (std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter)) = prefix.kind()
-    else {
-        return Destination::Any;
-    };
-    let root: Vec<u16> = std::ffi::OsStr::new(&format!("{}:\\", letter as char))
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
+    }
+    // SAFETY: `GetVolumePathNameW` NUL-terminates `root` on success.
     let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
     destination_from_drive_type(kind)
 }

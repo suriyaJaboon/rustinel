@@ -46,6 +46,10 @@ pub(crate) struct Threshold {
 pub(crate) struct PolicyRule {
     /// Detector label (`DetectorKind::label()`), e.g. `keyword`, not the YAML key.
     pub(crate) kind_label: String,
+    /// Label the verdict counts this rule under. Equals `kind_label` except
+    /// for keyword rules, which count under `keyword#<policy>#<index>` so
+    /// that lists of different rules never pool.
+    pub(crate) count_label: String,
     pub(crate) threshold: Threshold,
     pub(crate) keyword_list: Option<Vec<String>>,
 }
@@ -149,9 +153,20 @@ struct RawCustom {
     confidence: Option<Confidence>,
 }
 
+const RESERVED_LABELS: &[&str] = &[
+    "thai_id",
+    "credit_card",
+    "keyword",
+    "thai_address",
+    "health",
+    "thai_phone",
+    "email",
+];
+
 fn rule(kind: &DetectorKind, t: &RawThreshold, default_min: usize) -> PolicyRule {
     PolicyRule {
         kind_label: kind.label().to_string(),
+        count_label: kind.label().to_string(),
         threshold: Threshold {
             min_count: t.min_count.unwrap_or(default_min),
             confidence: t.confidence.unwrap_or(Confidence::High),
@@ -227,6 +242,7 @@ fn build(
                     confidence: k.confidence,
                 };
                 let mut r = rule(&DetectorKind::Keyword, &t, 1);
+                r.count_label = format!("keyword#{}#{}", raw.id, rules.len());
                 for word in &k.list {
                     if !keyword_lists.contains(word) {
                         keyword_lists.push(word.clone());
@@ -239,8 +255,15 @@ fn build(
                 let items: Vec<RawCustom> =
                     yaml_serde::from_value(value).context("invalid `detect.custom`")?;
                 for c in items {
+                    if RESERVED_LABELS.contains(&c.name.as_str()) || c.name.contains('#') {
+                        bail!("custom pattern name `{}` is reserved", c.name);
+                    }
+                    if customs.iter().any(|x| x.name() == c.name) {
+                        bail!("duplicate custom pattern name `{}`", c.name);
+                    }
                     let pattern = CustomPattern::new(&c.name, &c.pattern, c.keywords)?;
                     rules.push(PolicyRule {
+                        count_label: c.name.clone(),
                         kind_label: c.name,
                         threshold: Threshold {
                             min_count: c.min_count,
@@ -398,6 +421,21 @@ processes:
         let d = tempfile::tempdir().unwrap();
         let y = "id: a\ntitle: t\nseverity: low\ndetect:\n  thai_idd: {}\n";
         assert!(one(d.path(), y).is_err());
+    }
+
+    #[test]
+    fn custom_names_must_be_unique_and_not_builtin() {
+        let c = |name: &str| {
+            format!("id: {name}\ntitle: t\nseverity: low\ndetect:\n  custom:\n    - name: {name}\n      pattern: 'A\\d'\n      min_count: 1\n")
+        };
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("1.yml"), c("emp").replace("id: emp", "id: a")).unwrap();
+        std::fs::write(d.path().join("2.yml"), c("emp").replace("id: emp", "id: b")).unwrap();
+        assert!(load_policies(d.path()).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert!(one(d.path(), &c("email")).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert!(one(d.path(), &c("emp")).is_ok());
     }
 
     #[test]

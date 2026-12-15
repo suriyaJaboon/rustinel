@@ -4,12 +4,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use super::cache::VerdictCache;
 use super::config::{load_settings, DlpSettings};
 use super::counters::DlpCounters;
 use super::detectors::{
     default_keywords, find_cards, find_emails, find_health, find_keywords, find_thai_addresses,
-    find_thai_ids, find_thai_phones, Confidence, Finding, DEFAULT_CARD_KEYWORDS,
+    find_thai_ids, find_thai_phones, Confidence, DetectorKind, Finding, DEFAULT_CARD_KEYWORDS,
     DEFAULT_ID_KEYWORDS,
 };
 use super::extract::{extract_text, kind_for, ExtractError, ExtractLimits, FileKind};
@@ -31,11 +33,20 @@ pub(crate) struct PolicyHit {
     pub(crate) matched: Vec<(String, Confidence, usize)>,
 }
 
+/// The per-host HMAC key. Deliberately no `Display` or `Serialize`.
+struct HostKey([u8; 32]);
+
+impl std::fmt::Debug for HostKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostKey(<redacted>)")
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct DlpDetector {
     settings: DlpSettings,
     set: PolicySet,
-    key: [u8; 32],
+    key: HostKey,
     cache: VerdictCache,
     counters: DlpCounters,
 }
@@ -50,7 +61,7 @@ impl DlpDetector {
         Self {
             settings,
             set,
-            key,
+            key: HostKey(key),
             cache: VerdictCache::default(),
             counters: DlpCounters::default(),
         }
@@ -117,7 +128,8 @@ impl DlpDetector {
         bytes: &[u8],
         deadline: Instant,
     ) -> Result<Arc<DlpVerdict>, ExtractError> {
-        if let Some(hit) = identity.and_then(|i| self.cache.get(i, self.set.generation)) {
+        let content: [u8; 32] = Sha256::digest(bytes).into();
+        if let Some(hit) = identity.and_then(|i| self.cache.get(i, self.set.generation, &content)) {
             return Ok(hit);
         }
         let Some(kind) = kind_for(path) else {
@@ -140,7 +152,7 @@ impl DlpDetector {
         let verdict = Arc::new(result?);
         if let Some(i) = identity {
             self.cache
-                .insert(i, self.set.generation, Arc::clone(&verdict));
+                .insert(i, self.set.generation, content, Arc::clone(&verdict));
         }
         Ok(verdict)
     }
@@ -178,16 +190,23 @@ impl DlpDetector {
                 findings.extend(find(&text));
             }
         }
-        if !self.set.keyword_lists.is_empty() {
+        for rule in self.set.policies.iter().flat_map(|p| &p.rules) {
+            let Some(list) = &rule.keyword_list else {
+                continue;
+            };
             limits.check_deadline()?;
-            findings.extend(find_keywords(&text, &self.set.keyword_lists));
+            let label: Arc<str> = Arc::from(rule.count_label.as_str());
+            findings.extend(find_keywords(&text, list).into_iter().map(|mut f| {
+                f.kind = DetectorKind::Custom(Arc::clone(&label));
+                f
+            }));
         }
         for custom in &self.set.customs {
             limits.check_deadline()?;
             findings.extend(custom.find(&text));
         }
         limits.check_deadline()?;
-        Ok(DlpVerdict::from_findings(findings, &self.key))
+        Ok(DlpVerdict::from_findings(findings, &self.key.0))
     }
 
     /// A policy hits when its trigger, destination and filters match and any
@@ -213,7 +232,7 @@ impl DlpDetector {
                 .rules
                 .iter()
                 .filter_map(|r| {
-                    let n = verdict.count_at_least(&r.kind_label, r.threshold.confidence);
+                    let n = verdict.count_at_least(&r.count_label, r.threshold.confidence);
                     (n >= r.threshold.min_count)
                         .then(|| (r.kind_label.clone(), r.threshold.confidence, n))
                 })
@@ -282,7 +301,7 @@ mod tests {
         std::fs::write(&toml, "policies_path = \"rules\"\n").unwrap();
         let settings = load_settings(&toml).unwrap();
         let set = load_policies(&settings.policies_path).unwrap();
-        (DlpDetector::new(settings, set, [9u8; 32]), dir)
+        (DlpDetector::new(settings, set, [0xA7u8; 32]), dir)
     }
 
     fn deadline() -> Instant {
@@ -490,7 +509,7 @@ mod tests {
             .classify(Some(&id), Path::new("a.txt"), b"confidential", deadline())
             .unwrap();
         let b = d
-            .classify(Some(&id), Path::new("a.txt"), b"different", deadline())
+            .classify(Some(&id), Path::new("a.txt"), b"confidential", deadline())
             .unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(d.counters().snapshot().scanned, 1);
@@ -498,6 +517,58 @@ mod tests {
             .classify(Some(&synthetic(6)), Path::new("a.txt"), b"x", deadline())
             .unwrap();
         assert!(!Arc::ptr_eq(&a, &c));
+    }
+
+    #[test]
+    fn same_identity_different_bytes_is_not_a_cache_hit() {
+        let (d, _g) = detector(&[&all_kinds("")]);
+        let id = synthetic(7);
+        let classify = |b: &[u8]| {
+            d.classify(Some(&id), Path::new("a.txt"), b, deadline())
+                .unwrap()
+        };
+        let clean = classify(b"nothing here");
+        let dirty = classify(b"confidential");
+        assert!(!Arc::ptr_eq(&clean, &dirty));
+        assert_eq!(clean.count_at_least("keyword#all#6", Confidence::High), 0);
+        assert_eq!(dirty.count_at_least("keyword#all#6", Confidence::High), 1);
+        let again = classify(b"confidential");
+        assert!(Arc::ptr_eq(&dirty, &again));
+        assert_eq!(d.counters().snapshot().scanned, 2);
+    }
+
+    #[test]
+    fn debug_never_prints_the_key() {
+        let (d, _g) = detector(&[&all_kinds("")]);
+        let out = format!("{d:?}");
+        assert!(!out.contains("167, 167"));
+        assert!(!out.contains("a7a7"));
+        assert!(!out.contains("A7A7"));
+    }
+
+    fn kw(id: &str, extra: &str) -> String {
+        format!("id: {id}\ntitle: t\nseverity: high\ndetect:\n  keywords: {{ {extra} }}\n")
+    }
+
+    #[test]
+    fn keyword_lists_do_not_pool_across_policies_or_rules() {
+        let a = kw("a", "list: [confidential]");
+        let b = kw("b", "list: [project]");
+        let (d, _g) = detector(&[&a, &b]);
+        let h = hits(&d, "a.txt", "only project here");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].policy_id, "b");
+        assert_eq!(h[0].matched[0].0, "keyword");
+
+        let two = kw("c", "list: [alpha, beta], min_count: 2");
+        let other = kw("d", "list: [gamma]");
+        let (d, _g) = detector(&[&two, &other]);
+        assert!(hits(&d, "a.txt", "alpha gamma")
+            .iter()
+            .all(|h| h.policy_id != "c"));
+        assert!(hits(&d, "a.txt", "alpha beta")
+            .iter()
+            .any(|h| h.policy_id == "c"));
     }
 
     #[test]
