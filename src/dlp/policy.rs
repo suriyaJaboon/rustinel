@@ -267,6 +267,16 @@ fn build(raw: RawPolicy, customs: &mut Vec<CustomPattern>) -> anyhow::Result<Pol
     if rules.is_empty() {
         bail!("policy `{}` has an empty `detect` section", raw.id);
     }
+    // A zero threshold would hit on every file; empty lists would never match.
+    if rules.iter().any(|r| r.threshold.min_count == 0) {
+        bail!("`min_count` must be at least 1");
+    }
+    if raw.trigger.as_ref().is_some_and(Vec::is_empty) {
+        bail!("`trigger` must not be empty");
+    }
+    if raw.destination.as_ref().is_some_and(Vec::is_empty) {
+        bail!("`destination` must not be empty");
+    }
     let scanner = PathAllowlistPolicy::ScannerDirectory;
     Ok(Policy {
         id: raw.id,
@@ -431,5 +441,38 @@ processes:
         let a = one(d.path(), ok).unwrap().generation;
         let b = load_policies(d.path()).unwrap().generation;
         assert!(b > a);
+    }
+
+    #[test]
+    fn degenerate_policies_are_rejected() {
+        let head = "id: a\ntitle: t\nseverity: low\n";
+        for (yaml, needle) in [
+            (
+                format!("{head}detect:\n  email: {{ min_count: 0 }}\n"),
+                "min_count",
+            ),
+            (
+                format!("{head}detect:\n  keywords: {{ list: [x], min_count: 0 }}\n"),
+                "min_count",
+            ),
+            (
+                format!(
+                    "{head}detect:\n  custom:\n    - {{ name: n, pattern: 'x', min_count: 0 }}\n"
+                ),
+                "min_count",
+            ),
+            (
+                format!("{head}trigger: []\ndetect:\n  email: {{}}\n"),
+                "trigger",
+            ),
+            (
+                format!("{head}destination: []\ndetect:\n  email: {{}}\n"),
+                "destination",
+            ),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let err = one(d.path(), &yaml).unwrap_err();
+            assert!(format!("{err:#}").contains(needle), "{yaml}: {err:#}");
+        }
     }
 }
