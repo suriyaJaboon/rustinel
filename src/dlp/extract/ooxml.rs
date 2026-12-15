@@ -146,12 +146,23 @@ struct XmlText {
     formulas: bool,
 }
 
-fn is_break_tag(name: &[u8]) -> bool {
-    matches!(name, b"/w:p" | b"/a:p" | b"/c" | b"/si")
+/// Splits a tag name into "is a closing tag" and the local name without its
+/// namespace prefix (the bytes after the last `:`). Producers such as the Open
+/// XML SDK write `<x:c>` where Excel writes `<c>`.
+fn local_name(name: &[u8]) -> (bool, &[u8]) {
+    let (closing, rest) = match name.strip_prefix(b"/") {
+        Some(rest) => (true, rest),
+        None => (false, name),
+    };
+    (closing, rest.rsplit(|&b| b == b':').next().unwrap_or(rest))
 }
 
-fn is_space_tag(name: &[u8]) -> bool {
-    matches!(name, b"w:tab" | b"w:br" | b"a:br")
+fn is_break_tag(closing: bool, local: &[u8]) -> bool {
+    closing && matches!(local, b"p" | b"c" | b"si")
+}
+
+fn is_space_tag(closing: bool, local: &[u8]) -> bool {
+    !closing && matches!(local, b"tab" | b"br")
 }
 
 fn decode_entity(body: &[u8]) -> Option<char> {
@@ -222,7 +233,7 @@ impl XmlText {
                                 {
                                     in_name = false;
                                 }
-                                _ if in_name && name.len() < 16 => name.push(b),
+                                _ if in_name && name.len() < 32 => name.push(b),
                                 _ => {}
                             },
                         }
@@ -232,13 +243,12 @@ impl XmlText {
                             State::Cdata { brackets: 0 }
                         } else if close {
                             let self_closing = last == b'/';
-                            if is_break_tag(&name) && !self_closing {
+                            let (closing, local) = local_name(&name);
+                            if is_break_tag(closing, local) && !self_closing {
                                 out.push(b'\n');
                             }
-                            if is_space_tag(&name)
-                                || (self.formulas
-                                    && (name == b"f" || name == b"/f")
-                                    && !self_closing)
+                            if is_space_tag(closing, local)
+                                || (self.formulas && local == b"f" && !self_closing)
                             {
                                 out.push(b' ');
                             }

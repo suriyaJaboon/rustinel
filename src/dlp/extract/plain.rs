@@ -25,8 +25,25 @@ fn decode(bytes: &[u8]) -> String {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_owned(),
+        // Mostly-UTF-8 text with a few stray bytes (a truncated tail, one bad
+        // row) stays UTF-8 and loses only those bytes; anything else is taken
+        // as Windows-874.
+        Err(_) if mostly_utf8(bytes) => String::from_utf8_lossy(bytes).into_owned(),
         Err(_) => win874::decode(bytes),
     }
+}
+
+/// True when invalid bytes are at most 10% of the non-ASCII bytes. Genuine
+/// Windows-874 Thai is almost all non-ASCII and mostly invalid as UTF-8
+/// (lone continuation bytes), so it lands far above this line.
+fn mostly_utf8(bytes: &[u8]) -> bool {
+    let mut valid = 0usize;
+    let mut invalid = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        valid = valid.saturating_add(chunk.valid().bytes().filter(|b| !b.is_ascii()).count());
+        invalid = invalid.saturating_add(chunk.invalid().len());
+    }
+    invalid.saturating_mul(10) <= valid.saturating_add(invalid)
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {

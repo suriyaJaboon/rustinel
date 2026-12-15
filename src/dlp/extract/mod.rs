@@ -162,6 +162,22 @@ mod tests {
     }
 
     #[test]
+    fn plain_mostly_utf8_with_stray_byte_stays_utf8() {
+        let mut bytes = "เลขบัตร 1103702071811\n".as_bytes().to_vec();
+        bytes.push(0xFF);
+        let out = plain(&bytes).unwrap();
+        assert!(out.contains("เลขบัตร"), "{out:?}");
+    }
+
+    #[test]
+    fn plain_genuine_windows_874_still_thai() {
+        // "เลขบัตร 1103702071811" in Windows-874.
+        let mut bytes = vec![0xE0, 0xC5, 0xA2, 0xBA, 0xD1, 0xB5, 0xC3];
+        bytes.extend_from_slice(b" 1103702071811");
+        assert_eq!(plain(&bytes).unwrap(), "เลขบัตร 1103702071811");
+    }
+
+    #[test]
     fn win874_table() {
         use super::win874::decode;
         assert_eq!(decode(&[0x41, 0x80, 0x85]), "A€…");
@@ -352,6 +368,36 @@ mod tests {
             let out = ooxml(&z).unwrap();
             assert!(out.contains("1103702071811"), "{out:?}");
         }
+    }
+
+    #[test]
+    fn ooxml_prefixed_spreadsheet_cells_are_separated() {
+        let sheet = "<x:worksheet><x:sheetData><x:row><x:c><x:v>7</x:v></x:c>\
+            <x:c><x:v>1103702071811</x:v></x:c></x:row></x:sheetData></x:worksheet>";
+        let z = deflated(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+        let out = ooxml(&z).unwrap();
+        assert!(!out.contains("71103702071811"), "{out:?}");
+        assert!(
+            out.split_whitespace().any(|t| t == "1103702071811"),
+            "{out:?}"
+        );
+        let strings =
+            "<x:sst><x:si><x:t>7</x:t></x:si><x:si><x:t>1103702071811</x:t></x:si></x:sst>";
+        let z = deflated(&[("xl/sharedStrings.xml", strings.as_bytes())]);
+        let out = ooxml(&z).unwrap();
+        assert!(
+            out.split_whitespace().any(|t| t == "1103702071811"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn ooxml_prefixed_formula_not_glued_to_value() {
+        let sheet = "<x:worksheet><x:c><x:f>A1</x:f><x:v>1103702071811</x:v></x:c></x:worksheet>";
+        let z = deflated(&[("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+        let out = ooxml(&z).unwrap();
+        assert!(!out.contains("A11103702071811"), "{out:?}");
+        assert!(out.split_whitespace().any(|t| t == "A1"), "{out:?}");
     }
 
     #[test]
