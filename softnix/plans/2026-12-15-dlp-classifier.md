@@ -268,11 +268,11 @@
   - Worker: refresh the pid set every 2 s; per `OpenedFile`: `convert_nt_to_dos`; `destination_of` must be `Removable` or `Fixed`, else count and skip; `qualifies`; open with share read/write/delete, read ≤ `max_read_bytes`, identity from the handle; `classify`; `image_of(pid)` must still be an uploader; `evaluate(verdict, Trigger::OpenedByUploader, path, Some(&image), destination)`; per hit, `OpenDedup` on `(identity, image, policy_id)` for 10 min (bounded, 4096); `file_open_event`, then `host.upgrade()` → `enrich_process_context(&mut event, None)`, `build_alert`, `sink.write_alert`. Never call the response engine.
   - Pure helpers: `fn is_uploader(image_file_name: &str, uploaders: &[String]) -> bool`; `struct OpenDedup { fn should_alert(&mut self, key: (FileIdentity, String, String), now: Instant) -> bool }`; `fn handle_open(..)` taking `&dyn ProcessView` and a DOS path so tests can drive it.
 
-- [ ] **Step 1: Write failing tests** (every OS): `is_uploader_case_insensitive` (`"CHROME.EXE"` → true; `onedrive.exe` → false with defaults); `dedup_suppresses_repeat_within_10_minutes_and_allows_after`; `handle_open_alerts_once_for_sensitive_xlsx` (temp xlsx, fake view says pid 42 is `chrome.exe` → one alert, `trigger == "opened_by_uploader"`, `engine == Dlp`, no raw ID; second call → no alert); `handle_open_skips_pid_no_longer_uploader`; `handle_open_skips_non_local_destination`; `sync_without_uploader_policy_unregisters_hook`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::uploader` → FAIL.
-- [ ] **Step 3: Implement** per Interfaces; Windows syscalls behind `#[cfg(windows)]`.
-- [ ] **Step 4: Run** Step 2 → PASS; full suite → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): classify files opened by uploader apps on Windows`
+- [x] **Step 1: Write failing tests** (every OS): `is_uploader_case_insensitive` (`"CHROME.EXE"` → true; `onedrive.exe` → false with defaults); `dedup_suppresses_repeat_within_10_minutes_and_allows_after`; `handle_open_alerts_once_for_sensitive_xlsx` (temp xlsx, fake view says pid 42 is `chrome.exe` → one alert, `trigger == "opened_by_uploader"`, `engine == Dlp`, no raw ID; second call → no alert); `handle_open_skips_pid_no_longer_uploader`; `handle_open_skips_non_local_destination`; `sync_without_uploader_policy_unregisters_hook`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::uploader` → FAIL.
+- [x] **Step 3: Implement** per Interfaces; Windows syscalls behind `#[cfg(windows)]`.
+- [x] **Step 4: Run** Step 2 → PASS; full suite → PASS.
+- [x] **Step 5: Commit** `feat(dlp): classify files opened by uploader apps on Windows`
 
 ### Task 11: Examples, USB rule and operator docs
 
