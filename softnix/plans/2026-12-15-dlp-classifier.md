@@ -249,11 +249,11 @@
   - `pub fn register(pids: Arc<ArcSwap<HashSet<u32>>>, filter: OpenFilter, tx: std::sync::mpsc::SyncSender<OpenedFile>, dropped: Arc<AtomicU64>)`; `pub fn unregister()`
   - `pub fn file_opened(pid: u32, nt_path: Option<&str>)` — order: one atomic load of the registration (none → return); pid not in set → return; path `None` → return; extension (ASCII case-insensitive on the `&str` tail) not in `extensions` → return; any `ignored_fragments` entry found case-insensitively → return; `try_send(OpenedFile { pid, nt_path: path.to_owned() })`; on `Full` increment `dropped`. No allocation before `try_send`.
 
-- [ ] **Step 1: Write failing tests** (in `dlp_hook.rs`, every OS): `unregistered_returns_without_sending`; `non_uploader_pid_ignored`; `uploader_sensitive_extension_sent` (`\Device\HarddiskVolume3\Users\a\Documents\patients.xlsx`); `browser_cache_and_profile_ignored` (`...\AppData\Local\Google\Chrome\User Data\Default\Cache\f_000123`, `...\User Data\Default\History`); `full_channel_counts_drop` (channel size 1, two sends → 1 dropped). Bench `benches/dlp_hook.rs`: `unregistered`, `non_uploader_pid`, `uploader_cache_path`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp_hook` → FAIL.
-- [ ] **Step 3: Implement** per Interfaces; add the `decode.rs` line (Windows-only file: compile-check with `cargo check --target x86_64-pc-windows-msvc` if installed, else rely on Windows CI).
-- [ ] **Step 4: Run** Step 2 → PASS; `cargo bench --bench dlp_hook -- --quick` → all three cases < 50 ns; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test module_dependencies` → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): add allocation-free file-open hook for uploader apps`
+- [x] **Step 1: Write failing tests** (in `dlp_hook.rs`, every OS): `unregistered_returns_without_sending`; `non_uploader_pid_ignored`; `uploader_sensitive_extension_sent` (`\Device\HarddiskVolume3\Users\a\Documents\patients.xlsx`); `browser_cache_and_profile_ignored` (`...\AppData\Local\Google\Chrome\User Data\Default\Cache\f_000123`, `...\User Data\Default\History`); `full_channel_counts_drop` (channel size 1, two sends → 1 dropped). Bench `benches/dlp_hook.rs`: `unregistered`, `non_uploader_pid`, `uploader_cache_path`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp_hook` → FAIL.
+- [x] **Step 3: Implement** per Interfaces; add the `decode.rs` line (Windows-only file: compile-check with `cargo check --target x86_64-pc-windows-msvc` if installed, else rely on Windows CI).
+- [x] **Step 4: Run** Step 2 → PASS; `cargo bench --bench dlp_hook -- --quick` → all three cases < 50 ns; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test module_dependencies` → PASS.
+- [x] **Step 5: Commit** `feat(dlp): add allocation-free file-open hook for uploader apps`
 
 ### Task 10: Uploader worker (Windows)
 
