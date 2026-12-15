@@ -239,6 +239,7 @@ impl LivePipeline {
             }),
             alert_sink: Some(alert_sink.clone()),
             host: Arc::downgrade(&state.host),
+            rule_trust: cfg.security.rules().cloned(),
         }); // softnix-dlp
 
         let mut reload_poller = None;

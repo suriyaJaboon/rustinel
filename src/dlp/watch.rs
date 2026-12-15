@@ -13,6 +13,7 @@ use crate::dlp::counters::DlpCountersSnapshot;
 use crate::dlp::detector::DlpDetector;
 use crate::dlp::uploader;
 use crate::state::HostState;
+use crate::utils::trust::{verify_rule_input, RuleTrust};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const COUNTER_LOG_INTERVAL: Duration = Duration::from_secs(300);
@@ -23,6 +24,7 @@ pub(crate) struct DlpStart {
     pub(crate) swap: Box<dyn Fn(Option<Arc<DlpDetector>>) -> bool + Send>,
     pub(crate) alert_sink: Option<AlertSink>,
     pub(crate) host: Weak<HostState>,
+    pub(crate) rule_trust: Option<RuleTrust>,
 }
 
 type Fingerprint = Vec<(PathBuf, u64, Option<SystemTime>)>;
@@ -91,7 +93,8 @@ impl Watcher {
         let fp = fingerprint(self.args.config_path.as_deref());
         let was_enabled = self.current.is_some();
         let loaded = match locate(self.args.config_path.as_deref()) {
-            Some(toml) => DlpDetector::load(&toml),
+            Some(toml) => verify_inputs(&toml, self.args.rule_trust.as_ref())
+                .and_then(|()| DlpDetector::load(&toml)),
             None => Ok(None),
         };
         self.last = fp;
@@ -128,6 +131,18 @@ impl Watcher {
             info!(?snap, "DLP counters");
         }
     }
+}
+
+/// Applies the rule input trust check to `dlp.toml`, the policy directory and
+/// the HMAC key directory before anything is read from them.
+fn verify_inputs(toml: &Path, trust: Option<&RuleTrust>) -> anyhow::Result<()> {
+    verify_rule_input(toml, trust)?;
+    let settings = load_settings(toml)?;
+    verify_rule_input(&settings.policies_path, trust)?;
+    if let Some(dir) = settings.hmac_key_path.parent() {
+        verify_rule_input(dir, trust)?;
+    }
+    Ok(())
 }
 
 fn stat(path: &Path, out: &mut Fingerprint) {
@@ -205,6 +220,7 @@ mod tests {
                     }),
                     alert_sink: None,
                     host: Weak::new(),
+                    rule_trust: None,
                 },
                 Duration::from_millis(50),
             )
@@ -309,6 +325,50 @@ mod tests {
         )
         .unwrap();
         assert!(rig.wait(|r| r.last().is_none()));
+        rig.alive.store(false, Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_policy_dir_keeps_previous_detector_and_warns() {
+        use std::os::unix::fs::PermissionsExt;
+        let cap = Capture::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(cap.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let rig = Rig::new();
+        rig.policy("p.yml", "a");
+        std::fs::write(rig.path("dlp.toml"), "policies_path = \"rules\"\n").unwrap();
+        let handle = rig.start().unwrap();
+        let first = rig.last().unwrap();
+        rig.policy("q.yml", "b");
+        std::fs::set_permissions(rig.path("rules"), std::fs::Permissions::from_mode(0o777))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(Arc::ptr_eq(&first, &rig.last().unwrap()));
+        let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            log.contains("WARN") && log.contains("DLP reload failed"),
+            "{log}"
+        );
+        rig.alive.store(false, Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_dlp_toml_at_startup_loads_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        rig.policy("p.yml", "a");
+        std::fs::write(rig.path("dlp.toml"), "policies_path = \"rules\"\n").unwrap();
+        std::fs::set_permissions(rig.path("dlp.toml"), std::fs::Permissions::from_mode(0o666))
+            .unwrap();
+        let handle = rig.start().unwrap();
+        assert!(rig.last().is_none());
         rig.alive.store(false, Ordering::SeqCst);
         handle.join().unwrap();
     }
