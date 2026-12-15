@@ -52,7 +52,7 @@
   - `pub(crate) struct MaskedSample { kind: String, masked: String, hmac: String }` (Serialize); `fn mask(kind: &DetectorKind, value: &str) -> Option<String>` per spec §6.7
   - `fn thai_id_checksum_ok(digits: &[u8; 13]) -> bool`, `fn luhn_ok(digits: &str) -> bool`
 
-- [ ] **Step 1: Write failing tests** (unit tests in each file):
+- [x] **Step 1: Write failing tests** (unit tests in each file):
   - `thai_id_valid_checksum_found`: `"ID 1103702071811"` → 1 `ThaiId`, `Low`.
   - `thai_id_dashed_form_found`: `"1-1037-02071-81-1"` → value `"1103702071811"`.
   - `thai_id_thai_digits_normalized`: `"๑๑๐๓๗๐๒๐๗๑๘๑๑"` → value `"1103702071811"`.
@@ -61,10 +61,10 @@
   - `card_visa_test_number_found` (`"4111 1111 1111 1111"` → 1; `"4111-1111-1111-1112"` → 0), `card_unknown_iin_rejected` (Luhn-valid 16 digits starting `9` → 0).
   - `keyword_case_insensitive_english_and_thai`: `["CONFIDENTIAL", "ลับมาก"]` on `"confidential ... ลับมาก"` → 2.
   - `verdict_dedups_masks_and_never_serializes_values`: same ID ×3 + 5 distinct → count 6, ≤ 3 samples, masked `x-xxxx-xxxxx-81-1`, card `xxxx-xxxx-xxxx-1111`; `serde_json::to_string(&verdict)` lacks `"1103702071811"`; hmac is 64 lowercase hex, stable per key, different across keys.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::` → FAIL (not defined).
-- [ ] **Step 3: Implement.** Thai ID: `check = (11 − (Σ_{i=0..11} d[i]·(13−i)) mod 11) mod 10 == d[12]`, first digit 1–8, accepted shapes: 13 contiguous digits or `d-dddd-ddddd-dd-d` (hyphen or space). Card: 13–19 digits with single space/hyphen separators, Luhn, IIN Visa `4` (13/16/19), Mastercard `51–55`/`2221–2720` (16), Amex `34|37` (15), JCB `3528–3589` (16–19), UnionPay `62` (16–19). Default keyword lists `DEFAULT_ID_KEYWORDS = [บัตรประชาชน, เลขประจำตัวประชาชน, เลขบัตร, national id, citizen id, id card]`, `DEFAULT_CARD_KEYWORDS = [บัตรเครดิต, card number, credit card, card no, pan]`. HMAC-SHA256 over the normalized value.
-- [ ] **Step 4: Run** Step 2 → PASS; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test module_dependencies` → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): add Thai ID, card and keyword detectors with masking`
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::` → FAIL (not defined).
+- [x] **Step 3: Implement.** Thai ID: `check = (11 − (Σ_{i=0..11} d[i]·(13−i)) mod 11) mod 10 == d[12]`, first digit 1–8, accepted shapes: 13 contiguous digits or `d-dddd-ddddd-dd-d` (hyphen or space). Card: 13–19 digits with single space/hyphen separators, Luhn, IIN Visa `4` (13/16/19), Mastercard `51–55`/`2221–2720` (16), Amex `34|37` (15), JCB `3528–3589` (16–19), UnionPay `62` (16–19). Default keyword lists `DEFAULT_ID_KEYWORDS = [บัตรประชาชน, เลขประจำตัวประชาชน, เลขบัตร, national id, citizen id, id card]`, `DEFAULT_CARD_KEYWORDS = [บัตรเครดิต, card number, credit card, card no, pan]`. HMAC-SHA256 over the normalized value.
+- [x] **Step 4: Run** Step 2 → PASS; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test module_dependencies` → PASS.
+- [x] **Step 5: Commit** `feat(dlp): add Thai ID, card and keyword detectors with masking`
 
 ### Task 2: Pattern detectors — custom regex, Thai address, health, Thai phone, email
 
@@ -77,7 +77,7 @@
   - `pub(crate) struct CustomPattern { name: Arc<str>, regex: regex::Regex, keywords: Vec<String> }`; `CustomPattern::new(name: &str, pattern: &str, keywords: Vec<String>) -> anyhow::Result<Self>` (builder `size_limit(1 << 20)`, pattern ≤ 1024 chars); `fn find(&self, text: &str) -> Vec<Finding>` (`High` when keywords are set and one is within 300 chars, else `Low`; with no keywords every hit is `Low`)
   - `fn find_thai_addresses(text: &str) -> Vec<Finding>`, `fn find_health(text: &str) -> Vec<Finding>`, `fn find_thai_phones(text: &str) -> Vec<Finding>`, `fn find_emails(text: &str) -> Vec<Finding>` — rules exactly as spec §6.3 table.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `custom_employee_id_with_keyword_is_high`: pattern `EMP-\d{6}`, keywords `["รหัสพนักงาน"]`: `"รหัสพนักงาน EMP-004211"` → `High`; `"EMP-004211"` alone → `Low`.
   - `custom_regex_too_large_rejected`: a pattern over 1024 chars → `Err`; `"("` → `Err`.
   - `thai_address_full_is_high`: `"99/1 ต.บางรัก อ.เมือง จ.นนทบุรี 11000"` → `High`; without `ต.` → `Low`; without postal code → 0; postal code `00000` → 0.
@@ -86,10 +86,10 @@
   - `thai_phone_formats`: `"081-234-5678"`, `"0812345678"`, `"02 123 4567"` → 3; `"1812345678"` → 0.
   - `email_found_and_masked`: `"somchai@example.co.th"` → 1; `mask` → `"s***@example.co.th"`.
   - `address_and_health_have_no_samples`: `DlpVerdict::from_findings` with one of each → no `thai_address`/`health` samples; counts present.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::detectors` → FAIL.
-- [ ] **Step 3: Implement** per spec §6.3. Postal code range `10000–96999`. ICD-10: uppercase only, not preceded by `:`, `$`, ASCII letter or digit, not followed by `:` or a further digit.
-- [ ] **Step 4: Run** Step 2 → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): add custom, address, health, phone and email detectors`
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::detectors` → FAIL.
+- [x] **Step 3: Implement** per spec §6.3. Postal code range `10000–96999`. ICD-10: uppercase only, not preceded by `:`, `$`, ASCII letter or digit, not followed by `:` or a further digit.
+- [x] **Step 4: Run** Step 2 → PASS.
+- [x] **Step 5: Commit** `feat(dlp): add custom, address, health, phone and email detectors`
 
 ### Task 3: Text extraction
 
@@ -103,11 +103,11 @@
   - `pub(crate) enum ExtractError { Truncated, LimitHit(&'static str), Deadline, Malformed }` (`Display` never contains content)
   - `fn extract_text(kind: FileKind, bytes: &[u8], limits: &ExtractLimits) -> Result<String, ExtractError>`
 
-- [ ] **Step 1: Write failing tests:** `plain_utf8_and_bom_utf16` (UTF-8, UTF-8 BOM, UTF-16LE/BE BOM → same text); `plain_windows_874_decoded` (`[0xE0,0xC5,0xA2]` → `"เลข"`; invalid UTF-8 without BOM falls back); `ooxml_docx_text`; `ooxml_split_runs_joined` (`<w:p><w:r><w:t>1-1037-</w:t></w:r><w:r><w:t>02071-81-1</w:t></w:r></w:p>` → contains `"1-1037-02071-81-1"`, paragraphs end with `\n`); `ooxml_xlsx_shared_strings_and_numeric_cells` (`<v>1103702071811</v>` present); `ooxml_truncated_zip_is_error_not_panic` (first half of a valid xlsx → `Err(Truncated | Malformed)`); `ooxml_zip_bomb_stops` (ratio > 100:1 → `LimitHit`; 501 entries → `LimitHit`); `deadline_in_past_returns_deadline`; `kind_for_str_matches_kind_for`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::extract` → FAIL.
-- [ ] **Step 3: Implement.** Windows-874: `0x00–0x7F` ASCII; `0xA1–0xFB` → `U+0E01 + (b − 0xA1)` except unassigned `0xDB–0xDE`; `0x80 → €`, `0x85 → …`, `0x91–0x97 → ‘ ’ “ ” • – —`; other bytes → `U+FFFD`. OOXML: read only `word/document.xml`, `xl/sharedStrings.xml`, `xl/worksheets/*.xml`, `ppt/slides/*.xml`; strip tags with a state machine, decode the five XML entities and numeric references; join text within `<w:p>`/`<a:p>`/`<c>`/`<si>` without separators and end each with `\n`; check ratio from entry headers before and while decompressing.
-- [ ] **Step 4: Run** Step 2 → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): extract text from plain, Windows-874 and OOXML files`
+- [x] **Step 1: Write failing tests:** `plain_utf8_and_bom_utf16` (UTF-8, UTF-8 BOM, UTF-16LE/BE BOM → same text); `plain_windows_874_decoded` (`[0xE0,0xC5,0xA2]` → `"เลข"`; invalid UTF-8 without BOM falls back); `ooxml_docx_text`; `ooxml_split_runs_joined` (`<w:p><w:r><w:t>1-1037-</w:t></w:r><w:r><w:t>02071-81-1</w:t></w:r></w:p>` → contains `"1-1037-02071-81-1"`, paragraphs end with `\n`); `ooxml_xlsx_shared_strings_and_numeric_cells` (`<v>1103702071811</v>` present); `ooxml_truncated_zip_is_error_not_panic` (first half of a valid xlsx → `Err(Truncated | Malformed)`); `ooxml_zip_bomb_stops` (ratio > 100:1 → `LimitHit`; 501 entries → `LimitHit`); `deadline_in_past_returns_deadline`; `kind_for_str_matches_kind_for`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::extract` → FAIL.
+- [x] **Step 3: Implement.** Windows-874: `0x00–0x7F` ASCII; `0xA1–0xFB` → `U+0E01 + (b − 0xA1)` except unassigned `0xDB–0xDE`; `0x80 → €`, `0x85 → …`, `0x91–0x97 → ‘ ’ “ ” • – —`; other bytes → `U+FFFD`. OOXML: read only `word/document.xml`, `xl/sharedStrings.xml`, `xl/worksheets/*.xml`, `ppt/slides/*.xml`; strip tags with a state machine, decode the five XML entities and numeric references; join text within `<w:p>`/`<a:p>`/`<c>`/`<si>` without separators and end each with `\n`; check ratio from entry headers before and while decompressing.
+- [x] **Step 4: Run** Step 2 → PASS.
+- [x] **Step 5: Commit** `feat(dlp): extract text from plain, Windows-874 and OOXML files`
 
 ### Task 4: Configuration, policies and host key
 
@@ -125,11 +125,11 @@
   - `pub(crate) struct PolicySet { policies: Vec<Policy>, customs: Vec<CustomPattern>, keyword_lists: Vec<String>, generation: u64 }`; `fn load_policies(dir: &Path) -> anyhow::Result<PolicySet>` (all `*.yml`/`*.yaml` sorted by name; duplicate ids, invalid YAML or invalid regex fail the whole load; `custom` requires `min_count`)
   - `fn load_or_create_key(path: &Path) -> anyhow::Result<[u8; 32]>`
 
-- [ ] **Step 1: Write failing tests** (with `tempfile`): `settings_defaults_and_relative_paths` (uploaders contain `chrome.exe` and `line.exe`, not `onedrive.exe`); `settings_unknown_key_rejected`; `locate_none_without_config_path_or_file`; `policy_spec_example_parses` (the YAML in spec §6.6 → `mode Alert`, triggers `[Written, OpenedByUploader]`, rules `health`/`thai_id`/`hn`); `policy_defaults` (`detect: { thai_id: {} }` → `min_count 1, High`, triggers `[Written]`, destination `[Any]`, mode `Alert`; `thai_address: {}` → `20, High`; `health: {}` → `5, High`; `email: {}` → `20`); `policy_custom_requires_min_count`; `policy_set_rejects_duplicates_invalid_yaml_and_bad_regex`; `key_created_once_and_stable` (Unix mode `0o600`).
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::` → new tests FAIL.
-- [ ] **Step 3: Implement.** Path prefixes normalized with the YARA variant of `PathAllowlistPolicy` (`src/utils/path_allowlist.rs:12-15`). Key from the OS CSPRNG (`/dev/urandom`; Windows `BCryptGenRandom`, `Win32_Security_Cryptography` already enabled), written with `create_new`; Unix `0o600`; Windows relies on the `C:\ProgramData\Rustinel` ACL (documented in Task 11).
-- [ ] **Step 4: Run** Step 2 → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): load dlp.toml, policies and per-host HMAC key`
+- [x] **Step 1: Write failing tests** (with `tempfile`): `settings_defaults_and_relative_paths` (uploaders contain `chrome.exe` and `line.exe`, not `onedrive.exe`); `settings_unknown_key_rejected`; `locate_none_without_config_path_or_file`; `policy_spec_example_parses` (the YAML in spec §6.6 → `mode Alert`, triggers `[Written, OpenedByUploader]`, rules `health`/`thai_id`/`hn`); `policy_defaults` (`detect: { thai_id: {} }` → `min_count 1, High`, triggers `[Written]`, destination `[Any]`, mode `Alert`; `thai_address: {}` → `20, High`; `health: {}` → `5, High`; `email: {}` → `20`); `policy_custom_requires_min_count`; `policy_set_rejects_duplicates_invalid_yaml_and_bad_regex`; `key_created_once_and_stable` (Unix mode `0o600`).
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::` → new tests FAIL.
+- [x] **Step 3: Implement.** Path prefixes normalized with the YARA variant of `PathAllowlistPolicy` (`src/utils/path_allowlist.rs:12-15`). Key from the OS CSPRNG (`/dev/urandom`; Windows `BCryptGenRandom`, `Win32_Security_Cryptography` already enabled), written with `create_new`; Unix `0o600`; Windows relies on the `C:\ProgramData\Rustinel` ACL (documented in Task 11).
+- [x] **Step 4: Run** Step 2 → PASS.
+- [x] **Step 5: Commit** `feat(dlp): load dlp.toml, policies and per-host HMAC key`
 
 ### Task 5: DlpDetector — classify and evaluate
 
@@ -149,7 +149,7 @@
   - `VerdictCache`: `Mutex<HashMap<(FileIdentity, u64), Arc<DlpVerdict>>>`, capacity 4096, cleared wholesale when full
   - `pub(crate) struct DlpCounters` (atomics: `scanned, matched, skipped_type, skipped_size, extract_failed, limit_hit, timeout, uploader_open_seen, uploader_open_dropped`) with `fn snapshot(&self) -> DlpCountersSnapshot` (Copy, PartialEq)
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `default_policies_ignore_noise_corpus`: default-threshold policies for every kind; inputs: 10 000 lines `"<ms timestamp>,ok"` from `1734249600000`; a letter with one company address; xlsx text with `=SUM(C12:C20)`, `K12`, `M20.5`; 2 000 words of English prose with "an"; a hospital memo with `ผู้ป่วย`, `การวินิจฉัย` and no ICD-10 → no `PolicyHit` for any.
   - `ten_low_confidence_ids_hit_low_threshold_policy` (10 → 1 hit; 9 → 0).
   - `win874_csv_with_keyword_is_high`.
@@ -160,10 +160,10 @@
   - `excluded_process_not_wanted`.
   - `cache_returns_same_verdict_for_same_identity_and_generation` (`Arc::ptr_eq`).
   - `classify_never_logs_raw_values`: a `TRACE` test subscriber captures nothing containing the ID, the card, the email or `HN 1234567`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::detector` → FAIL.
-- [ ] **Step 3: Implement.** A policy hits when its triggers contain the trigger, its destination contains `Any` or the given destination, filters pass, and any rule's `count_at_least(kind_label, threshold.confidence) >= threshold.min_count` (OR across rules).
-- [ ] **Step 4: Run** Step 2 → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): classify files and evaluate policies`
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::detector` → FAIL.
+- [x] **Step 3: Implement.** A policy hits when its triggers contain the trigger, its destination contains `Any` or the given destination, filters pass, and any rule's `count_at_least(kind_label, threshold.confidence) >= threshold.min_count` (OR across rules).
+- [x] **Step 4: Run** Step 2 → PASS.
+- [x] **Step 5: Commit** `feat(dlp): classify files and evaluate policies`
 
 ### Task 6: DLP alerts in the shared alert model
 
@@ -178,11 +178,11 @@
   - `pub(crate) fn build_alert(hit: &PolicyHit, verdict: &DlpVerdict, event: NormalizedEvent) -> Alert` — `engine: Dlp`, `rule_id: Some(policy_id)`, `rule_name: title`, `severity: hit.severity`, `match_details: Some(MatchDetails { summary: format!("DLP policy {id} matched {n} item(s)"), dlp: Some(..), sigma: None, correlation: None, yara: None })`. The caller supplies the event (written-file subject in Task 7, uploader open in Task 10).
   - `pub(crate) fn file_open_event(path: &str, pid: u32, image: Option<&str>, platform: Platform) -> NormalizedEvent` — `category: File`, `fields: EventFields::FileEvent(FileEventFields { target_filename: Some(path), process_id: Some(pid), image, every other field None/false })`, provider `"rustinel-dlp"`; timestamp and provenance construction mirror `crate::scanner::build_yara_alert` (`src/scanner/alert.rs:51-100`).
 
-- [ ] **Step 1: Write failing test** `dlp_alert_renders_masked_ecs`: build an alert from a hit with one Thai ID and one health count, convert with the same ECS conversion `AlertSink::write_alert` uses → JSON has `edr.rule.engine == "Dlp"` (`format!("{:?}")`, `src/models/ecs/mod.rs:238`), `edr.match.dlp.policy_id`, `edr.match.dlp.trigger == "written"`, `samples[0].masked == "x-xxxx-xxxxx-81-1"`, no `health` sample, and the JSON string does not contain `"1103702071811"`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --test dlp_alert_output` → FAIL.
-- [ ] **Step 3: Implement** per Interfaces.
-- [ ] **Step 4: Run** Step 2 → PASS; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test ecs_contract --test alert_output --test yara_disk --test replay_fixture` → PASS (`dlp` is skipped when `None`).
-- [ ] **Step 5: Commit** `feat(dlp): render DLP alerts as edr.match.dlp`
+- [x] **Step 1: Write failing test** `dlp_alert_renders_masked_ecs`: build an alert from a hit with one Thai ID and one health count, convert with the same ECS conversion `AlertSink::write_alert` uses → JSON has `edr.rule.engine == "Dlp"` (`format!("{:?}")`, `src/models/ecs/mod.rs:238`), `edr.match.dlp.policy_id`, `edr.match.dlp.trigger == "written"`, `samples[0].masked == "x-xxxx-xxxxx-81-1"`, no `health` sample, and the JSON string does not contain `"1103702071811"`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --test dlp_alert_output` → FAIL.
+- [x] **Step 3: Implement** per Interfaces.
+- [x] **Step 4: Run** Step 2 → PASS; `RUSTINEL_EBPF_STUB=1 cargo test --locked --test ecs_contract --test alert_output --test yara_disk --test replay_fixture` → PASS (`dlp` is skipped when `None`).
+- [x] **Step 5: Commit** `feat(dlp): render DLP alerts as edr.match.dlp`
 
 ### Task 7: Written-file trigger in the artifact pipeline
 
