@@ -13,21 +13,13 @@ pub(crate) mod thai_address;
 pub(crate) mod thai_id;
 pub(crate) mod thai_phone;
 
-#[allow(unused_imports)]
 pub(crate) use card::find_cards;
-#[allow(unused_imports)]
 pub(crate) use custom::CustomPattern;
-#[allow(unused_imports)]
 pub(crate) use email::find_emails;
-#[allow(unused_imports)]
 pub(crate) use health::find_health;
-#[allow(unused_imports)]
 pub(crate) use keyword::find_keywords;
-#[allow(unused_imports)]
 pub(crate) use thai_address::find_thai_addresses;
-#[allow(unused_imports)]
 pub(crate) use thai_id::find_thai_ids;
-#[allow(unused_imports)]
 pub(crate) use thai_phone::find_thai_phones;
 
 /// Default keywords that raise a Thai national ID match to high confidence.
