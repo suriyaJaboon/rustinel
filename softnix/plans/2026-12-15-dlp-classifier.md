@@ -201,11 +201,11 @@
 - Consumes: `DlpDetector` (Task 5), `build_alert` (Task 6).
 - Produces: `DetectorStore::dlp`, `DetectorStore::swap_dlp` (Task 8).
 
-- [ ] **Step 1: Write failing tests:** `csv_with_ids_raises_one_dlp_alert_and_no_yara_scan` (YARA rule matching everything; `ids.csv` → exactly one `Dlp` alert; YARA consumer not run); `xlsx_with_ids_gets_both_yara_and_dlp`; `no_dlp_detector_keeps_upstream_behavior` (`swap_dlp(None)` → no read, no alerts); `dlp_alert_never_reaches_response` (response enabled, `min_severity = low`, prevention on, dry run → no decision for the DLP alert); `rewrite_same_identity_alerts_once`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib artifact::ingress::dlp_tests` → FAIL.
-- [ ] **Step 3: Implement** per Files.
-- [ ] **Step 4: Run** Step 2 → PASS; full `RUSTINEL_EBPF_STUB=1 cargo test --locked` → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): classify written files in the artifact pipeline`
+- [x] **Step 1: Write failing tests:** `csv_with_ids_raises_one_dlp_alert_and_no_yara_scan` (YARA rule matching everything; `ids.csv` → exactly one `Dlp` alert; YARA consumer not run); `xlsx_with_ids_gets_both_yara_and_dlp`; `no_dlp_detector_keeps_upstream_behavior` (`swap_dlp(None)` → no read, no alerts); `dlp_alert_never_reaches_response` (response enabled, `min_severity = low`, prevention on, dry run → no decision for the DLP alert); `rewrite_same_identity_alerts_once`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib artifact::ingress::dlp_tests` → FAIL.
+- [x] **Step 3: Implement** per Files.
+- [x] **Step 4: Run** Step 2 → PASS; full `RUSTINEL_EBPF_STUB=1 cargo test --locked` → PASS.
+- [x] **Step 5: Commit** `feat(dlp): classify written files in the artifact pipeline`
 
 ### Task 8: Startup, self-reload and runtime wiring
 
