@@ -2,4 +2,5 @@
 #![allow(dead_code)]
 
 pub(crate) mod detectors;
+pub(crate) mod extract;
 pub(crate) mod verdict;
