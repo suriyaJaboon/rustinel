@@ -46,17 +46,43 @@ impl Serialize for DlpVerdict {
     }
 }
 
-impl DlpVerdict {
-    pub(crate) fn from_findings(findings: Vec<Finding>, key: &[u8; 32]) -> DlpVerdict {
-        // Dedup by (kind, value), keeping the highest confidence.
-        let mut distinct: BTreeMap<(DetectorKind, String), Confidence> = BTreeMap::new();
+/// Distinct values kept per detector kind. Thresholds are at most tens, so
+/// the cap only bounds memory; values past it are still counted.
+pub(crate) const MAX_DISTINCT_PER_KIND: usize = 4096;
+
+/// Findings folded in as they arrive: distinct `(kind, value)` pairs up to
+/// [`MAX_DISTINCT_PER_KIND`] per kind, then one count per occurrence.
+#[derive(Default)]
+pub(crate) struct FindingSet {
+    distinct: BTreeMap<(DetectorKind, String), Confidence>,
+    kept: BTreeMap<DetectorKind, usize>,
+    /// Occurrences past the cap, counted without being kept. A repeat of a
+    /// value past the cap counts again, so these counts are an upper bound.
+    overflow: BTreeMap<(DetectorKind, Confidence), usize>,
+}
+
+impl FindingSet {
+    pub(crate) fn add(&mut self, findings: impl IntoIterator<Item = Finding>) {
         for f in findings {
-            let slot = distinct.entry((f.kind, f.value)).or_insert(f.confidence);
-            *slot = (*slot).max(f.confidence);
+            if let Some(slot) = self.distinct.get_mut(&(f.kind.clone(), f.value.clone())) {
+                *slot = (*slot).max(f.confidence);
+                continue;
+            }
+            let kept = self.kept.entry(f.kind.clone()).or_insert(0);
+            if *kept < MAX_DISTINCT_PER_KIND {
+                *kept += 1;
+                self.distinct.insert((f.kind, f.value), f.confidence);
+            } else {
+                let n = self.overflow.entry((f.kind, f.confidence)).or_insert(0);
+                *n = n.saturating_add(1);
+            }
         }
+    }
+
+    pub(crate) fn finish(self, key: &[u8; 32]) -> DlpVerdict {
         let mut verdict = DlpVerdict::default();
         let mut sampled: BTreeMap<String, usize> = BTreeMap::new();
-        for ((kind, value), confidence) in &distinct {
+        for ((kind, value), confidence) in &self.distinct {
             let label = kind.label().to_string();
             *verdict
                 .counts
@@ -75,7 +101,24 @@ impl DlpVerdict {
                 });
             }
         }
+        for ((kind, confidence), extra) in &self.overflow {
+            let slot = verdict
+                .counts
+                .entry((kind.label().to_string(), *confidence))
+                .or_insert(0);
+            *slot = slot.saturating_add(*extra);
+        }
         verdict
+    }
+}
+
+impl DlpVerdict {
+    /// Dedupes by `(kind, value)`, keeping the highest confidence.
+    #[cfg(test)]
+    pub(crate) fn from_findings(findings: Vec<Finding>, key: &[u8; 32]) -> DlpVerdict {
+        let mut set = FindingSet::default();
+        set.add(findings);
+        set.finish(key)
     }
 
     pub(crate) fn count_at_least(&self, kind: &str, min: Confidence) -> usize {
@@ -241,5 +284,27 @@ mod tests {
             mask(&DetectorKind::Custom("emp".into()), "EMP-123456").as_deref(),
             Some("***456")
         );
+    }
+
+    #[test]
+    fn distinct_values_are_capped_but_still_counted() {
+        let total = MAX_DISTINCT_PER_KIND + 100;
+        let mut set = FindingSet::default();
+        set.add((0..total).map(|i| f(DetectorKind::ThaiId, &format!("{i:013}"))));
+        // A repeat of a kept value does not count twice.
+        set.add([f(DetectorKind::ThaiId, &format!("{:013}", 0))]);
+        assert_eq!(set.distinct.len(), MAX_DISTINCT_PER_KIND);
+        let v = set.finish(&[7u8; 32]);
+        assert_eq!(v.count_at_least("thai_id", Confidence::Low), total);
+        assert!(v.samples.len() <= MAX_SAMPLES_PER_KIND);
+    }
+
+    #[test]
+    fn cap_is_per_kind() {
+        let mut set = FindingSet::default();
+        set.add((0..MAX_DISTINCT_PER_KIND).map(|i| f(DetectorKind::ThaiId, &format!("{i:013}"))));
+        set.add([f(DetectorKind::Card, "4111111111111111")]);
+        let v = set.finish(&[7u8; 32]);
+        assert_eq!(v.count_at_least("credit_card", Confidence::Low), 1);
     }
 }

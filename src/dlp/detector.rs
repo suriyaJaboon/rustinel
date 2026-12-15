@@ -18,7 +18,7 @@ use super::detectors::{
 use super::extract::{extract_text, kind_for, ExtractError, ExtractLimits, FileKind};
 use super::key::load_or_create_key;
 use super::policy::{load_policies, Destination, Mode, Policy, PolicySet, Trigger};
-use super::verdict::DlpVerdict;
+use super::verdict::{DlpVerdict, FindingSet};
 use crate::models::AlertSeverity;
 use crate::utils::file_identity::FileIdentity;
 use crate::utils::path_allowlist::PathAllowlistPolicy;
@@ -72,6 +72,54 @@ type Finder<'a> = &'a dyn Fn(&str) -> Vec<Finding>;
 /// Per-file classification budget.
 pub(crate) const CLASSIFY_BUDGET: Duration = Duration::from_secs(2);
 
+/// Text handed to the detectors at a time. Bounds the work between deadline
+/// checks and the findings held before they are folded into the capped set.
+const CHUNK_BYTES: usize = 1 << 20;
+
+/// Context repeated at the start of the next chunk, so a keyword within the
+/// 300-character window of a value on the other side of a cut is still seen.
+const CHUNK_OVERLAP: usize = 4096;
+
+/// Splits `text` into chunks of about `size` bytes. Cuts fall after a line
+/// break when one is near, so each chunk is whole lines; otherwise on a char
+/// boundary. Each chunk after the first starts up to `overlap` bytes early,
+/// again at a line start when one is in range. A value or keyword that
+/// straddles a cut is therefore whole in one chunk; the set dedupes repeats.
+fn text_chunks(text: &str, size: usize, overlap: usize) -> Vec<&str> {
+    if text.len() <= size {
+        return vec![text];
+    }
+    let bytes = text.as_bytes();
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let nominal = (start + size).min(text.len());
+        let mut end = nominal;
+        if end < text.len() {
+            let look = (nominal + size / 16).min(text.len());
+            end = match bytes[nominal..look].iter().position(|&b| b == b'\n') {
+                Some(i) => nominal + i + 1,
+                None => (nominal..=look)
+                    .find(|&i| text.is_char_boundary(i))
+                    .unwrap_or(text.len()),
+            };
+        }
+        chunks.push(&text[start..end]);
+        let back = end.saturating_sub(overlap);
+        start = if end >= text.len() {
+            end
+        } else {
+            match bytes[back..end].iter().position(|&b| b == b'\n') {
+                Some(i) => back + i + 1,
+                None => (back..=end)
+                    .find(|&i| text.is_char_boundary(i))
+                    .unwrap_or(end),
+            }
+        };
+    }
+    chunks
+}
+
 impl DlpDetector {
     pub(crate) fn new(settings: DlpSettings, set: PolicySet, key: [u8; 32]) -> Self {
         Self {
@@ -95,12 +143,15 @@ impl DlpDetector {
         Ok(Some(Arc::new(Self::new(settings, set, key))))
     }
 
-    /// Some policy with this trigger passes the path and process filters.
+    /// The path has an extractable type and some policy with this trigger
+    /// passes the path and process filters.
     pub(crate) fn wants(&self, trigger: Trigger, path: &str, image: Option<&str>) -> bool {
-        self.set
-            .policies
-            .iter()
-            .any(|p| p.triggers.contains(&trigger) && filters_pass(p, path, image))
+        kind_for(Path::new(path)).is_some()
+            && self
+                .set
+                .policies
+                .iter()
+                .any(|p| p.triggers.contains(&trigger) && filters_pass(p, path, image))
     }
 
     pub(crate) fn has_trigger(&self, trigger: Trigger) -> bool {
@@ -242,7 +293,6 @@ impl DlpDetector {
                 .iter()
                 .any(|p| p.rules.iter().any(|r| r.kind_label == label))
         };
-        let mut findings = Vec::new();
         let steps: [(&str, Finder<'_>); 6] = [
             ("thai_id", &|t| {
                 find_thai_ids(t, &default_keywords(DEFAULT_ID_KEYWORDS))
@@ -255,29 +305,35 @@ impl DlpDetector {
             ("thai_phone", &find_thai_phones),
             ("email", &find_emails),
         ];
-        for (label, find) in steps {
-            if referenced(label) {
-                limits.check_deadline()?;
-                findings.extend(find(&text));
+        let active: Vec<Finder<'_>> = steps
+            .into_iter()
+            .filter(|(label, _)| referenced(label))
+            .map(|(_, find)| find)
+            .collect();
+        let mut findings = FindingSet::default();
+        // Detectors run per chunk so the deadline is checked, and findings are
+        // folded into the capped set, at least every `CHUNK_BYTES` of text.
+        for chunk in text_chunks(&text, CHUNK_BYTES, CHUNK_OVERLAP) {
+            limits.check_deadline()?;
+            for find in &active {
+                findings.add(find(chunk));
+            }
+            for rule in self.set.policies.iter().flat_map(|p| &p.rules) {
+                let Some(list) = &rule.keyword_list else {
+                    continue;
+                };
+                let label: Arc<str> = Arc::from(rule.count_label.as_str());
+                findings.add(find_keywords(chunk, list).into_iter().map(|mut f| {
+                    f.kind = DetectorKind::Custom(Arc::clone(&label));
+                    f
+                }));
+            }
+            for custom in &self.set.customs {
+                findings.add(custom.find(chunk));
             }
         }
-        for rule in self.set.policies.iter().flat_map(|p| &p.rules) {
-            let Some(list) = &rule.keyword_list else {
-                continue;
-            };
-            limits.check_deadline()?;
-            let label: Arc<str> = Arc::from(rule.count_label.as_str());
-            findings.extend(find_keywords(&text, list).into_iter().map(|mut f| {
-                f.kind = DetectorKind::Custom(Arc::clone(&label));
-                f
-            }));
-        }
-        for custom in &self.set.customs {
-            limits.check_deadline()?;
-            findings.extend(custom.find(&text));
-        }
         limits.check_deadline()?;
-        Ok(DlpVerdict::from_findings(findings, &self.key.0))
+        Ok(findings.finish(&self.key.0))
     }
 
     /// A policy hits when its trigger, destination and filters match and any
@@ -721,5 +777,82 @@ mod tests {
         ] {
             assert!(!out.contains(raw), "log leaked a raw value");
         }
+    }
+
+    #[test]
+    fn wants_needs_an_extractable_type() {
+        let (d, _g) = detector(&[&all_kinds("")]);
+        assert!(d.wants(Trigger::Written, "report.xlsx", None));
+        assert!(!d.wants(Trigger::Written, "setup.exe", None));
+        assert!(!d.wants(Trigger::Written, "cache.tmp", None));
+        assert!(!d.wants(Trigger::Written, "noextension", None));
+    }
+
+    #[test]
+    fn chunks_cover_the_text_and_keep_straddling_values_whole() {
+        let line = "abc 1103702071811 def\n";
+        let text = line.repeat(200);
+        for (size, overlap) in [(100, 40), (333, 50), (1000, 0)] {
+            let chunks = text_chunks(&text, size, overlap);
+            assert!(chunks.len() > 1);
+            let ids: usize = chunks
+                .iter()
+                .map(|c| c.matches("1103702071811").count())
+                .sum();
+            assert!(ids >= 200, "size {size}: {ids}");
+            assert!(chunks
+                .iter()
+                .all(|c| c.len() <= size + size / 16 + overlap + 1));
+        }
+        // No newline at all: cuts fall on char boundaries, never mid-char.
+        let thai = "ก".repeat(500);
+        let chunks = text_chunks(&thai, 100, 30);
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|c| c.chars().all(|ch| ch == 'ก')));
+        assert!(text_chunks("short", 100, 30) == vec!["short"]);
+    }
+
+    #[test]
+    fn chunked_text_counts_the_same_ids_as_one_pass() {
+        let ids: Vec<String> = (0..3000).map(valid_id_unique).collect();
+        let text = ids.join("\n");
+        let whole = find_thai_ids(&text, &[]);
+        let mut set = FindingSet::default();
+        for c in text_chunks(&text, 4096, 256) {
+            set.add(find_thai_ids(c, &[]));
+        }
+        let v = set.finish(&[1u8; 32]);
+        assert_eq!(
+            v.count_at_least("thai_id", Confidence::Low),
+            whole.len(),
+            "chunking must not lose or double count values"
+        );
+    }
+
+    #[test]
+    fn far_more_ids_than_the_cap_is_classified() {
+        let (d, _g) = detector(&[&all_kinds("")]);
+        let n = crate::dlp::verdict::MAX_DISTINCT_PER_KIND + 200;
+        let text: String = (0..n).map(|i| valid_id_unique(i) + "\n").collect();
+        let v = d
+            .classify(None, Path::new("many.txt"), text.as_bytes(), deadline())
+            .unwrap();
+        let counted = v.count_at_least("thai_id", Confidence::Low);
+        assert!(
+            counted >= crate::dlp::verdict::MAX_DISTINCT_PER_KIND && counted <= n,
+            "{counted}"
+        );
+    }
+
+    /// A checksum-valid 13-digit ID for each `i` below 10^11.
+    fn valid_id_unique(i: usize) -> String {
+        let body = format!("1{i:011}");
+        let digits: Vec<u32> = body.bytes().map(|b| u32::from(b - b'0')).collect();
+        let sum: u32 = digits
+            .iter()
+            .enumerate()
+            .map(|(k, x)| x * (13 - k as u32))
+            .sum();
+        format!("{body}{}", (11 - sum % 11) % 10)
     }
 }
