@@ -286,21 +286,46 @@ mod tests {
         }
     }
 
-    #[test]
-    fn invalid_policy_keeps_previous() {
+    /// Installs a capturing subscriber for this test thread (and, through
+    /// `start_with_interval`, its watcher thread).
+    ///
+    /// Every test that can reach a `warn!` in the watcher must call this.
+    /// tracing caches each callsite's interest process-wide, so a watcher
+    /// that logs first with no subscriber installed would leave the callsite
+    /// disabled for the tests that run after it.
+    fn capture() -> (Capture, tracing::subscriber::DefaultGuard) {
         let cap = Capture::default();
         let sub = tracing_subscriber::fmt()
             .with_writer(cap.clone())
             .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
             .finish();
-        let _g = tracing::subscriber::set_default(sub);
+        let guard = tracing::subscriber::set_default(sub);
+        tracing::callsite::rebuild_interest_cache();
+        (cap, guard)
+    }
+
+    /// Polls up to 5 s for `needle` in the captured log.
+    fn wait_for_log(cap: &Capture, needle: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            if String::from_utf8_lossy(&cap.0.lock().unwrap()).contains(needle) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn invalid_policy_keeps_previous() {
+        let (cap, _g) = capture();
         let rig = Rig::new();
         rig.policy("p.yml", "a");
         std::fs::write(rig.path("dlp.toml"), "policies_path = \"rules\"\n").unwrap();
         let handle = rig.start().unwrap();
         let first = rig.last().unwrap();
         std::fs::write(rig.path("rules/bad.yml"), "id: [unterminated\n").unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        wait_for_log(&cap, "DLP reload failed");
         let last = rig.last().unwrap();
         assert!(Arc::ptr_eq(&first, &last));
         let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
@@ -333,12 +358,7 @@ mod tests {
     #[test]
     fn world_writable_policy_dir_keeps_previous_detector_and_warns() {
         use std::os::unix::fs::PermissionsExt;
-        let cap = Capture::default();
-        let sub = tracing_subscriber::fmt()
-            .with_writer(cap.clone())
-            .with_ansi(false)
-            .finish();
-        let _g = tracing::subscriber::set_default(sub);
+        let (cap, _g) = capture();
         let rig = Rig::new();
         rig.policy("p.yml", "a");
         std::fs::write(rig.path("dlp.toml"), "policies_path = \"rules\"\n").unwrap();
@@ -347,7 +367,7 @@ mod tests {
         rig.policy("q.yml", "b");
         std::fs::set_permissions(rig.path("rules"), std::fs::Permissions::from_mode(0o777))
             .unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        wait_for_log(&cap, "DLP reload failed");
         assert!(Arc::ptr_eq(&first, &rig.last().unwrap()));
         let log = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
         assert!(
@@ -362,6 +382,7 @@ mod tests {
     #[test]
     fn world_writable_dlp_toml_at_startup_loads_nothing() {
         use std::os::unix::fs::PermissionsExt;
+        let (cap, _g) = capture();
         let rig = Rig::new();
         rig.policy("p.yml", "a");
         std::fs::write(rig.path("dlp.toml"), "policies_path = \"rules\"\n").unwrap();
@@ -369,6 +390,9 @@ mod tests {
             .unwrap();
         let handle = rig.start().unwrap();
         assert!(rig.last().is_none());
+        assert!(String::from_utf8(cap.0.lock().unwrap().clone())
+            .unwrap()
+            .contains("DLP reload failed"));
         rig.alive.store(false, Ordering::SeqCst);
         handle.join().unwrap();
     }
