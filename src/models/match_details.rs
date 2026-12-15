@@ -24,6 +24,9 @@ pub struct MatchDetails {
     /// YARA-specific match details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yara: Option<YaraMatchDetails>,
+    /// DLP-specific match details (softnix-dlp)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dlp: Option<DlpMatchDetails>, // softnix-dlp
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,4 +104,29 @@ pub struct YaraStringMatch {
     pub offset: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+}
+
+// softnix-dlp: plain strings so the foundation layer does not import `dlp`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DlpMatchDetails {
+    pub policy_id: String,
+    pub trigger: String,
+    pub destination: String,
+    pub audit: bool,
+    pub matches: Vec<DlpMatchCount>,
+    pub samples: Vec<DlpSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DlpMatchCount {
+    pub kind: String,
+    pub confidence: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DlpSample {
+    pub kind: String,
+    pub masked: String,
+    pub hmac: String,
 }

@@ -75,6 +75,7 @@ pub fn build_yara_memory_match_details(
         sigma: None,
         correlation: None,
         yara: Some(YaraMatchDetails { rules: vec![rule] }),
+        dlp: None, // softnix-dlp
     })
 }
 

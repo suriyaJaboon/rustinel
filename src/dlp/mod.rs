@@ -1,6 +1,7 @@
 //! softnix-dlp: content classifier (detect-only). Wired in later tasks.
 #![allow(dead_code)]
 
+pub(crate) mod alert;
 pub(crate) mod cache;
 pub(crate) mod config;
 pub(crate) mod counters;

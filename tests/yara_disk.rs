@@ -58,6 +58,7 @@ fn build_yara_match_details(
         sigma: None,
         correlation: None,
         yara: Some(YaraMatchDetails { rules: vec![rule] }),
+        dlp: None, // softnix-dlp
     })
 }
 
