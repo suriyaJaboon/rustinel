@@ -28,7 +28,9 @@ pub(crate) fn lowercase_all(keywords: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Keyword proximity by character offsets `[start, end)`; English is case-insensitive.
+/// Keyword proximity by character offsets `[start, end)`; English is
+/// case-insensitive. Test oracle for [`keyword_near_bytes`].
+#[cfg(test)]
 pub(crate) fn keyword_near(
     text: &str,
     start: usize,

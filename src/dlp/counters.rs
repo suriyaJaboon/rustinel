@@ -15,6 +15,10 @@ pub(crate) struct DlpCounters {
     pub(crate) skipped_busy: AtomicU64,
     pub(crate) uploader_open_seen: AtomicU64,
     pub(crate) uploader_open_dropped: AtomicU64,
+    /// Uploader opens skipped because the file is not on a local volume.
+    pub(crate) skipped_destination: AtomicU64,
+    /// Uploader opens whose file could not be opened, read or identified.
+    pub(crate) uploader_open_failed: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,6 +33,8 @@ pub(crate) struct DlpCountersSnapshot {
     pub(crate) skipped_busy: u64,
     pub(crate) uploader_open_seen: u64,
     pub(crate) uploader_open_dropped: u64,
+    pub(crate) skipped_destination: u64,
+    pub(crate) uploader_open_failed: u64,
 }
 
 impl DlpCounters {
@@ -49,6 +55,8 @@ impl DlpCounters {
             skipped_busy: get(&self.skipped_busy),
             uploader_open_seen: get(&self.uploader_open_seen),
             uploader_open_dropped: get(&self.uploader_open_dropped),
+            skipped_destination: get(&self.skipped_destination),
+            uploader_open_failed: get(&self.uploader_open_failed),
         }
     }
 }

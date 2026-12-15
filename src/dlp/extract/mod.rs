@@ -44,17 +44,6 @@ pub(crate) fn kind_for(path: &Path) -> Option<FileKind> {
     kind_for_ext(path.extension()?.to_str()?)
 }
 
-/// Allocation-free twin of [`kind_for`] for string paths.
-pub(crate) fn kind_for_str(path: &str) -> Option<FileKind> {
-    let (stem, ext) = path.rsplit_once('.')?;
-    // Match `Path::extension`: no separator in the extension, and a dotfile
-    // such as `.md` has no extension.
-    if ext.contains(['/', '\\']) || stem.is_empty() || stem.ends_with(['/', '\\']) {
-        return None;
-    }
-    kind_for_ext(ext)
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExtractLimits {
     pub max_text_bytes: usize,
@@ -317,31 +306,13 @@ mod tests {
     }
 
     #[test]
-    fn kind_for_str_matches_kind_for() {
-        for p in [
-            "a.txt",
-            "A.TXT",
-            "x/y.Docx",
-            "c:\\d\\e.XLSM",
-            "f.pptm",
-            "g.pdf",
-            "noext",
-            "h.",
-            ".md",
-            "dir.txt/file",
-            "dir.txt\\file",
-            "a.tar.gz",
-            "q.json",
-        ] {
-            assert_eq!(kind_for_str(p), kind_for(Path::new(p)), "{p}");
-        }
-        assert_eq!(kind_for_str("a.TXT"), Some(FileKind::Plain));
-        assert_eq!(kind_for_str("a.docm"), Some(FileKind::Ooxml));
-        assert_eq!(kind_for_str("a.pdf"), None);
+    fn every_listed_extension_is_extractable() {
         assert_eq!(extensions().len(), 14);
         assert!(extensions()
             .iter()
-            .all(|e| kind_for_str(&format!("f.{e}")).is_some()));
+            .all(|e| kind_for(Path::new(&format!("f.{e}"))).is_some()));
+        assert_eq!(kind_for(Path::new("a.TXT")), Some(FileKind::Plain));
+        assert_eq!(kind_for(Path::new("a.pdf")), None);
     }
 
     #[test]

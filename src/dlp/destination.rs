@@ -6,6 +6,8 @@ use super::policy::Destination;
 
 /// Maps a Win32 `GetDriveTypeW` result: 2 removable, 3 fixed, 6 RAM disk
 /// (treated as fixed); everything else is `Any`.
+// Called only by the Windows `destination_of`; unit-tested on every OS.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn destination_from_drive_type(kind: u32) -> Destination {
     match kind {
         2 => Destination::Removable,

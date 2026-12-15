@@ -48,6 +48,11 @@ struct Registration {
 
 static REGISTRATION: ArcSwapOption<Registration> = ArcSwapOption::const_empty();
 
+/// The registration is process-wide: every test that registers, unregisters
+/// or asserts on what `file_opened` queues holds this lock.
+#[cfg(test)]
+pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Installs the hook, replacing any earlier registration.
 pub fn register(
     pids: Arc<ArcSwap<HashSet<u32>>>,
@@ -224,12 +229,9 @@ pub fn file_opened(pid: u32, nt_path: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use super::TEST_SERIAL as SERIAL;
     use super::*;
     use std::sync::mpsc::{sync_channel, Receiver};
-    use std::sync::Mutex;
-
-    // The registration is process-wide; tests that touch it run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
 
     const SENSITIVE: &str = r"\Device\HarddiskVolume3\Users\a\Documents\patients.xlsx";
 

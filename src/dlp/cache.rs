@@ -43,6 +43,7 @@ impl VerdictCache {
         map.insert((identity.clone(), generation, content), verdict);
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.map
             .lock()

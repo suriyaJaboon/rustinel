@@ -70,7 +70,7 @@ impl Drop for DlpPermit<'_> {
 type Finder<'a> = &'a dyn Fn(&str) -> Vec<Finding>;
 
 /// Per-file classification budget.
-const CLASSIFY_BUDGET: Duration = Duration::from_secs(2);
+pub(crate) const CLASSIFY_BUDGET: Duration = Duration::from_secs(2);
 
 impl DlpDetector {
     pub(crate) fn new(settings: DlpSettings, set: PolicySet, key: [u8; 32]) -> Self {

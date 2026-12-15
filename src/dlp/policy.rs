@@ -72,8 +72,6 @@ pub(crate) struct Policy {
 pub(crate) struct PolicySet {
     pub(crate) policies: Vec<Policy>,
     pub(crate) customs: Vec<CustomPattern>,
-    /// Every keyword from every `keywords` rule, de-duplicated.
-    pub(crate) keyword_lists: Vec<String>,
     pub(crate) generation: u64,
 }
 
@@ -193,7 +191,6 @@ pub(crate) fn load_policies(dir: &Path) -> anyhow::Result<PolicySet> {
 
     let mut policies = Vec::new();
     let mut customs = Vec::new();
-    let mut keyword_lists: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for file in files {
         let text = std::fs::read_to_string(&file)
@@ -203,23 +200,18 @@ pub(crate) fn load_policies(dir: &Path) -> anyhow::Result<PolicySet> {
         if !seen.insert(raw.id.clone()) {
             bail!("duplicate DLP policy id `{}` ({})", raw.id, file.display());
         }
-        let policy = build(raw, &mut customs, &mut keyword_lists)
+        let policy = build(raw, &mut customs)
             .with_context(|| format!("invalid DLP policy {}", file.display()))?;
         policies.push(policy);
     }
     Ok(PolicySet {
         policies,
         customs,
-        keyword_lists,
         generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1,
     })
 }
 
-fn build(
-    raw: RawPolicy,
-    customs: &mut Vec<CustomPattern>,
-    keyword_lists: &mut Vec<String>,
-) -> anyhow::Result<Policy> {
+fn build(raw: RawPolicy, customs: &mut Vec<CustomPattern>) -> anyhow::Result<Policy> {
     let mut rules = Vec::new();
     // YAML order is preserved: rules appear in the order written.
     for (key, value) in raw.detect {
@@ -243,11 +235,6 @@ fn build(
                 };
                 let mut r = rule(&DetectorKind::Keyword, &t, 1);
                 r.count_label = format!("keyword#{}#{}", raw.id, rules.len());
-                for word in &k.list {
-                    if !keyword_lists.contains(word) {
-                        keyword_lists.push(word.clone());
-                    }
-                }
                 r.keyword_list = Some(k.list);
                 rules.push(r);
             }
@@ -387,7 +374,6 @@ processes:
         assert_eq!(r.kind_label, "keyword");
         assert_eq!(r.threshold.min_count, 1);
         assert_eq!(r.keyword_list.as_ref().unwrap().len(), 2);
-        assert_eq!(set.keyword_lists.len(), 2);
     }
 
     #[test]
