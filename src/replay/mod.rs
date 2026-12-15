@@ -208,9 +208,8 @@ impl Replay {
                     // Exhaustive on purpose: a detector added later has to
                     // decide how a replay counts it. YARA cannot appear here,
                     // because replay never runs it.
-                    DetectionEngine::Sigma | DetectionEngine::Yara | DetectionEngine::Dlp => {
-                        report.sigma_alerts += 1
-                    }
+                    DetectionEngine::Sigma | DetectionEngine::Yara => report.sigma_alerts += 1,
+                    DetectionEngine::Dlp => report.sigma_alerts += 1, // softnix-dlp
                     DetectionEngine::Ioc => report.ioc_alerts += 1,
                 }
                 writer.alert(report.alerts as usize, &alert)?;

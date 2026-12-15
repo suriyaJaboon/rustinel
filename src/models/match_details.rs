@@ -24,7 +24,7 @@ pub struct MatchDetails {
     /// YARA-specific match details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yara: Option<YaraMatchDetails>,
-    /// DLP-specific match details (softnix-dlp)
+    /// DLP-specific match details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dlp: Option<DlpMatchDetails>, // softnix-dlp
 }

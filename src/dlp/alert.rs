@@ -42,6 +42,8 @@ fn destination_str(d: Destination) -> &'static str {
     }
 }
 
+/// Samples are limited to the kinds the hit matched, and keyword samples are
+/// dropped entirely (they cannot be tied to one rule and are not personal data).
 pub(crate) fn build_alert(hit: &PolicyHit, verdict: &DlpVerdict, event: NormalizedEvent) -> Alert {
     let mut matches: Vec<DlpMatchCount> = Vec::new();
     let mut total = 0usize;
@@ -64,6 +66,9 @@ pub(crate) fn build_alert(hit: &PolicyHit, verdict: &DlpVerdict, event: Normaliz
     let samples = verdict
         .samples
         .iter()
+        .filter(|s| {
+            !s.kind.starts_with("keyword") && hit.matched.iter().any(|(kind, _, _)| *kind == s.kind)
+        })
         .map(|s| DlpSample {
             kind: display_kind(&s.kind),
             masked: s.masked.clone(),
@@ -211,6 +216,23 @@ mod tests {
         assert!(!json.contains("keyword#"));
         let dlp = alert.match_details.unwrap().dlp.unwrap();
         assert_eq!(dlp.matches[0].kind, "keyword");
-        assert_eq!(dlp.samples[0].kind, "keyword");
+        assert!(dlp.samples.is_empty(), "keyword samples are dropped");
+    }
+
+    #[test]
+    fn samples_are_limited_to_matched_kinds() {
+        let verdict = DlpVerdict::from_findings(
+            vec![
+                finding(DetectorKind::ThaiId, "1103702071811"),
+                finding(DetectorKind::Card, "4111111111111111"),
+            ],
+            &[7u8; 32],
+        );
+        let hit = hit(vec![("thai_id".to_string(), Confidence::High, 1)]);
+        let event = file_open_event("/tmp/x", 1, None, Platform::Linux);
+        let alert = build_alert(&hit, &verdict, event);
+        let dlp = alert.match_details.unwrap().dlp.unwrap();
+        assert_eq!(dlp.samples.len(), 1);
+        assert_eq!(dlp.samples[0].kind, "thai_id");
     }
 }
