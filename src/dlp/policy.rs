@@ -391,6 +391,16 @@ processes:
     }
 
     #[test]
+    fn policy_typos_fail_the_whole_load() {
+        let d = tempfile::tempdir().unwrap();
+        let y = "id: a\ntitle: t\nseverity: low\ntrigers: [written]\ndetect:\n  email: {}\n";
+        assert!(one(d.path(), y).is_err());
+        let d = tempfile::tempdir().unwrap();
+        let y = "id: a\ntitle: t\nseverity: low\ndetect:\n  thai_idd: {}\n";
+        assert!(one(d.path(), y).is_err());
+    }
+
+    #[test]
     fn generation_increases() {
         let d = tempfile::tempdir().unwrap();
         let ok = "id: a\ntitle: t\nseverity: low\ndetect:\n  email: {}\n";

@@ -19,7 +19,6 @@ const DEFAULT_UPLOADERS: &[&str] = &[
     "Telegram.exe",
     "WhatsApp.exe",
 ];
-const CONFIG_PATH_ENV: &str = "RUSTINEL_CONFIG";
 const FILE_NAME: &str = "dlp.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,14 +53,11 @@ impl Default for RawSettings {
     }
 }
 
-/// Finds `dlp.toml` next to the config file (explicit path, else
-/// `RUSTINEL_CONFIG`). Returns `None` when there is no such file.
+/// Finds `dlp.toml` beside `config_path`, which must be the config file
+/// Rustinel actually loaded (the caller wires this after config discovery;
+/// no discovery happens here). `None` or a missing file yields `None`.
 pub(crate) fn locate(config_path: Option<&Path>) -> Option<PathBuf> {
-    let base: PathBuf = match config_path {
-        Some(p) => p.to_path_buf(),
-        None => PathBuf::from(std::env::var_os(CONFIG_PATH_ENV)?),
-    };
-    let candidate = base.parent()?.join(FILE_NAME);
+    let candidate = config_path?.parent()?.join(FILE_NAME);
     candidate.is_file().then_some(candidate)
 }
 
@@ -119,6 +115,7 @@ mod tests {
     fn locate_none_without_config_path_or_file() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config.toml");
+        assert_eq!(locate(None), None);
         assert_eq!(locate(Some(&cfg)), None);
         std::fs::write(dir.path().join("dlp.toml"), "").unwrap();
         assert_eq!(locate(Some(&cfg)), Some(dir.path().join("dlp.toml")));
