@@ -299,22 +299,45 @@ fn final_path(_file: &File) -> Option<String> {
     None
 }
 
-/// The `Usn` of a `USN_RECORD_V2` in `buf`, of which `returned` bytes were
-/// written. `None` for a short or foreign record, and for USN 0, which a
-/// file has when the change journal is not recording it.
+/// `USN_REASON_CLOSE`: the change session that wrote the record has ended.
+const USN_REASON_CLOSE: u32 = 0x8000_0000;
+
+/// `Usn` and `Reason` of a `USN_RECORD_V2` in `buf`, of which `returned`
+/// bytes were written. `None` for a short or foreign record (the record's own
+/// `RecordLength` must cover the fixed 60-byte header and fit in `returned`),
+/// and for USN 0, which a file has when the change journal is not recording
+/// it.
 // Called only by the Windows `file_usn`; unit-tested on every OS.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn usn_from_record(buf: &[u8], returned: usize) -> Option<i64> {
-    // RecordLength u32 @0, MajorVersion u16 @4, ..., Usn i64 @24.
-    const USN_END: usize = 32;
+fn usn_from_record(buf: &[u8], returned: usize) -> Option<(i64, u32)> {
+    // RecordLength u32 @0, MajorVersion u16 @4, Usn i64 @24, Reason u32 @40;
+    // the fixed header ends after FileNameOffset u16 @58.
+    const HEADER_LEN: usize = 60;
     let record = buf.get(..returned)?;
+    let length = u32::from_le_bytes(record.get(0..4)?.try_into().ok()?);
+    let length = usize::try_from(length).ok()?;
+    if !(HEADER_LEN..=returned).contains(&length) {
+        return None;
+    }
     let major = u16::from_le_bytes(record.get(4..6)?.try_into().ok()?);
-    let usn = i64::from_le_bytes(record.get(24..USN_END)?.try_into().ok()?);
-    (major == 2 && usn > 0).then_some(usn)
+    let usn = i64::from_le_bytes(record.get(24..32)?.try_into().ok()?);
+    let reason = u32::from_le_bytes(record.get(40..44)?.try_into().ok()?);
+    (major == 2 && usn > 0).then_some((usn, reason))
 }
 
-/// The file's update sequence number from the NTFS change journal. User
-/// mode cannot set it, and it advances on every change.
+/// The USN, only once the file's last change session is closed. While a
+/// writer keeps its handle open, further writes with the same reason bits
+/// do not advance the USN, so it cannot vouch for the content yet.
+// Called only by the Windows `file_usn`; unit-tested on every OS.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn closed_usn(buf: &[u8], returned: usize) -> Option<i64> {
+    let (usn, reason) = usn_from_record(buf, returned)?;
+    (reason & USN_REASON_CLOSE != 0).then_some(usn)
+}
+
+/// The file's update sequence number from the NTFS change journal, once
+/// its last change session is closed. User mode cannot set it, and it
+/// advances with every new change session.
 #[cfg(windows)]
 fn file_usn(file: &File) -> Option<i64> {
     use std::os::windows::io::AsRawHandle;
@@ -350,7 +373,7 @@ fn file_usn(file: &File) -> Option<i64> {
         )
     }
     .ok()?;
-    usn_from_record(&out, usize::try_from(returned).ok()?)
+    closed_usn(&out, usize::try_from(returned).ok()?)
 }
 
 /// No change journal elsewhere, so the memo is never used.
@@ -1313,24 +1336,106 @@ mod tests {
         assert_eq!(d.counters().snapshot().uploader_memo_hit, 1);
     }
 
-    #[test]
-    fn usn_from_record_rejects_short_and_unjournaled() {
-        assert_eq!(usn_from_record(&[], 0), None);
+    /// A 64-byte `USN_RECORD_V2` with the given fields.
+    fn usn_record(length: u32, major: u16, usn: i64, reason: u32) -> Vec<u8> {
         let mut record = vec![0u8; 64];
-        record[4..6].copy_from_slice(&2u16.to_le_bytes());
-        record[24..32].copy_from_slice(&0x1234i64.to_le_bytes());
-        assert_eq!(usn_from_record(&record, 64), Some(0x1234));
-        assert_eq!(usn_from_record(&record, 31), None, "short record");
+        record[0..4].copy_from_slice(&length.to_le_bytes());
+        record[4..6].copy_from_slice(&major.to_le_bytes());
+        record[24..32].copy_from_slice(&usn.to_le_bytes());
+        record[40..44].copy_from_slice(&reason.to_le_bytes());
+        record
+    }
+
+    const CLOSED: u32 = USN_REASON_CLOSE | 0x1;
+
+    #[test]
+    fn usn_from_record_reads_reason_and_validates_length() {
+        let good = usn_record(64, 2, 0x1234, CLOSED);
+        assert_eq!(usn_from_record(&good, 64), Some((0x1234, CLOSED)));
+        assert_eq!(usn_from_record(&[], 0), None);
+        assert_eq!(usn_from_record(&good, 31), None, "short buffer");
+        assert_eq!(usn_from_record(&good, 200), None, "returned beyond buffer");
+        let tiny = usn_record(59, 2, 0x1234, CLOSED);
         assert_eq!(
-            usn_from_record(&record, 200),
+            usn_from_record(&tiny, 64),
             None,
-            "claimed length beyond buffer"
+            "RecordLength below header"
         );
-        let mut v3 = record.clone();
-        v3[4..6].copy_from_slice(&3u16.to_le_bytes());
+        let long = usn_record(65, 2, 0x1234, CLOSED);
+        assert_eq!(
+            usn_from_record(&long, 64),
+            None,
+            "RecordLength beyond returned"
+        );
+        let v3 = usn_record(64, 3, 0x1234, CLOSED);
         assert_eq!(usn_from_record(&v3, 64), None, "only V2 was requested");
-        record[24..32].copy_from_slice(&0i64.to_le_bytes());
-        assert_eq!(usn_from_record(&record, 64), None, "journal inactive");
+        let unjournaled = usn_record(64, 2, 0, CLOSED);
+        assert_eq!(usn_from_record(&unjournaled, 64), None, "journal inactive");
+        let open = usn_record(64, 2, 0x1234, 0x1);
+        assert_eq!(usn_from_record(&open, 64), Some((0x1234, 0x1)));
+        assert_eq!(closed_usn(&open, 64), None, "change session still open");
+        assert_eq!(closed_usn(&good, 64), Some(0x1234));
+    }
+
+    fn usn_session_open(_: &File) -> Option<i64> {
+        closed_usn(&usn_record(64, 2, 0x1234, 0x1), 64)
+    }
+
+    fn usn_session_closed(_: &File) -> Option<i64> {
+        closed_usn(&usn_record(64, 2, 0x1234, CLOSED), 64)
+    }
+
+    #[test]
+    fn open_change_session_disables_memo() {
+        let (d, _g) = detector_with(POLICY);
+        let (_dir, path) = sensitive_file();
+        let now = Instant::now();
+        let chrome = || vec![opener(CHROME, Some(1))];
+        let mut state = OpenState::default();
+        run_usn(
+            &d,
+            &mut state,
+            chrome(),
+            fixed,
+            usn_session_open,
+            &path,
+            now,
+        );
+        run_usn(
+            &d,
+            &mut state,
+            chrome(),
+            fixed,
+            usn_session_open,
+            &path,
+            now,
+        );
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 0);
+        assert_eq!(
+            state.memo.len(),
+            0,
+            "an open change session is never memoized"
+        );
+        let mut state = OpenState::default();
+        run_usn(
+            &d,
+            &mut state,
+            chrome(),
+            fixed,
+            usn_session_closed,
+            &path,
+            now,
+        );
+        run_usn(
+            &d,
+            &mut state,
+            chrome(),
+            fixed,
+            usn_session_closed,
+            &path,
+            now,
+        );
+        assert_eq!(d.counters().snapshot().uploader_memo_hit, 1);
     }
 
     #[test]
