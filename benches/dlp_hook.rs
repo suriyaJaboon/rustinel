@@ -14,7 +14,7 @@ use arc_swap::ArcSwap;
 use criterion::{criterion_group, criterion_main, Criterion};
 use rustinel::dlp_hook::{file_opened, register, unregister, OpenFilter};
 
-const CACHE: &str = r"\Device\HarddiskVolume3\Users\a\AppData\Local\Google\Chrome\User Data\Default\Cache\f_000123.xlsx";
+const DEEP: &str = r"\Device\HarddiskVolume3\Program Files\Google\Chrome\Application\x.json";
 const DOC: &str = r"\Device\HarddiskVolume3\Users\a\Documents\notes.txt";
 
 fn bench(c: &mut Criterion) {
@@ -27,20 +27,14 @@ fn bench(c: &mut Criterion) {
     register(
         Arc::new(ArcSwap::from_pointee(HashSet::from([1u32]))),
         OpenFilter {
-            extensions: ["xlsx", "docx", "csv", "pdf"].map(String::from).to_vec(),
-            root_prefixes: [
-                "\\windows\\",
-                "\\program files\\",
-                "\\program files (x86)\\",
-            ]
-            .map(String::from)
-            .to_vec(),
-            profile_prefixes: [
-                "\\appdata\\local\\google\\chrome\\user data\\",
-                "\\appdata\\local\\microsoft\\edge\\user data\\",
-            ]
-            .map(String::from)
-            .to_vec(),
+            extensions: ["xlsx", "docx", "csv", "json"].map(String::from).to_vec(),
+            root_prefixes: ["\\program files\\", "\\program files (x86)\\"]
+                .map(String::from)
+                .to_vec(),
+            profile_prefixes: vec![],
+            system_volume_prefixes: ["\\device\\harddiskvolume3", "\\??\\c:", "c:"]
+                .map(String::from)
+                .to_vec(),
         },
         tx,
         Arc::new(AtomicU64::new(0)),
@@ -48,8 +42,8 @@ fn bench(c: &mut Criterion) {
     c.bench_function("non_uploader_pid", |b| {
         b.iter(|| file_opened(black_box(2), black_box(Some(DOC))))
     });
-    c.bench_function("uploader_cache_path", |b| {
-        b.iter(|| file_opened(black_box(1), black_box(Some(CACHE))))
+    c.bench_function("uploader_deep_reject", |b| {
+        b.iter(|| file_opened(black_box(1), black_box(Some(DEEP))))
     });
     unregister();
 }
