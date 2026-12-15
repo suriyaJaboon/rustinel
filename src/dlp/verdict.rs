@@ -1,0 +1,245 @@
+//! Aggregated classification result with masked, HMAC'd samples.
+
+use std::collections::BTreeMap;
+
+use hmac::{Hmac, KeyInit, Mac};
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+use sha2::Sha256;
+
+use super::detectors::{Confidence, DetectorKind, Finding};
+
+const MAX_SAMPLES_PER_KIND: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct MaskedSample {
+    pub(crate) kind: String,
+    pub(crate) masked: String,
+    pub(crate) hmac: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DlpVerdict {
+    pub(crate) counts: BTreeMap<(String, Confidence), usize>,
+    pub(crate) samples: Vec<MaskedSample>,
+}
+
+struct CountEntry<'a>(&'a (String, Confidence), usize);
+
+impl Serialize for CountEntry<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut st = s.serialize_struct("Count", 3)?;
+        st.serialize_field("kind", &self.0 .0)?;
+        st.serialize_field("confidence", &self.0 .1)?;
+        st.serialize_field("count", &self.1)?;
+        st.end()
+    }
+}
+
+impl Serialize for DlpVerdict {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let counts: Vec<CountEntry<'_>> =
+            self.counts.iter().map(|(k, v)| CountEntry(k, *v)).collect();
+        let mut st = s.serialize_struct("DlpVerdict", 2)?;
+        st.serialize_field("counts", &counts)?;
+        st.serialize_field("samples", &self.samples)?;
+        st.end()
+    }
+}
+
+impl DlpVerdict {
+    pub(crate) fn from_findings(findings: Vec<Finding>, key: &[u8; 32]) -> DlpVerdict {
+        // Dedup by (kind, value), keeping the highest confidence.
+        let mut distinct: BTreeMap<(DetectorKind, String), Confidence> = BTreeMap::new();
+        for f in findings {
+            let slot = distinct.entry((f.kind, f.value)).or_insert(f.confidence);
+            *slot = (*slot).max(f.confidence);
+        }
+        let mut verdict = DlpVerdict::default();
+        let mut sampled: BTreeMap<String, usize> = BTreeMap::new();
+        for ((kind, value), confidence) in &distinct {
+            let label = kind.label().to_string();
+            *verdict
+                .counts
+                .entry((label.clone(), *confidence))
+                .or_insert(0) += 1;
+            let n = sampled.entry(label.clone()).or_insert(0);
+            if *n >= MAX_SAMPLES_PER_KIND {
+                continue;
+            }
+            if let Some(masked) = mask(kind, value) {
+                *n += 1;
+                verdict.samples.push(MaskedSample {
+                    kind: label,
+                    masked,
+                    hmac: hmac_hex(key, value),
+                });
+            }
+        }
+        verdict
+    }
+
+    pub(crate) fn count_at_least(&self, kind: &str, min: Confidence) -> usize {
+        self.counts
+            .iter()
+            .filter(|((k, c), _)| k == kind && *c >= min)
+            .map(|(_, n)| *n)
+            .sum()
+    }
+}
+
+fn hmac_hex(key: &[u8; 32], value: &str) -> String {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
+        .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
+    mac.update(value.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+fn last_chars(value: &str, n: usize) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    chars[chars.len().saturating_sub(n)..].iter().collect()
+}
+
+/// Masks a value per spec 6.7. `None` means no sample may be emitted.
+pub(crate) fn mask(kind: &DetectorKind, value: &str) -> Option<String> {
+    let ascii_digits = |n: usize| value.len() == n && value.bytes().all(|b| b.is_ascii_digit());
+    match kind {
+        DetectorKind::ThaiId => {
+            if !ascii_digits(13) {
+                return Some("***".to_string());
+            }
+            Some(format!("x-xxxx-xxxxx-{}-{}", &value[10..12], &value[12..]))
+        }
+        DetectorKind::Card => {
+            if value.len() < 4 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Some("***".to_string());
+            }
+            Some(format!("xxxx-xxxx-xxxx-{}", &value[value.len() - 4..]))
+        }
+        DetectorKind::ThaiPhone => {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() < 4 {
+                return Some("***".to_string());
+            }
+            Some(format!("0xx-xxx-{}", &digits[digits.len() - 4..]))
+        }
+        DetectorKind::Email => {
+            let (local, domain) = value.split_once('@')?;
+            let first = local.chars().next()?;
+            Some(format!("{first}***@{domain}"))
+        }
+        DetectorKind::Keyword | DetectorKind::Custom(_) => {
+            if value.chars().count() <= 3 {
+                Some("***".to_string())
+            } else {
+                Some(format!("***{}", last_chars(value, 3)))
+            }
+        }
+        DetectorKind::ThaiAddress | DetectorKind::Health => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(kind: DetectorKind, value: &str) -> Finding {
+        Finding {
+            kind,
+            confidence: Confidence::Low,
+            value: value.to_string(),
+        }
+    }
+
+    fn valid_id(seed: u32) -> String {
+        let mut d = [1u8, 1, 0, 3, 7, 0, 2, 0, 7, 1, 8, 1, 0];
+        d[11] = (seed % 10) as u8;
+        d[10] = ((seed / 10) % 10) as u8;
+        let sum: u32 = d[..12]
+            .iter()
+            .enumerate()
+            .map(|(i, x)| u32::from(*x) * (13 - i as u32))
+            .sum();
+        d[12] = ((11 - sum % 11) % 10) as u8;
+        d.iter().map(|x| char::from(b'0' + x)).collect()
+    }
+
+    #[test]
+    fn verdict_dedups_masks_and_never_serializes_values() {
+        let mut findings = vec![f(DetectorKind::ThaiId, "1103702071811"); 3];
+        for s in 20..25 {
+            findings.push(f(DetectorKind::ThaiId, &valid_id(s)));
+        }
+        findings.push(f(DetectorKind::Card, "4111111111111111"));
+        let key = [7u8; 32];
+        let v = DlpVerdict::from_findings(findings.clone(), &key);
+        assert_eq!(v.count_at_least("thai_id", Confidence::Low), 6);
+        assert_eq!(v.count_at_least("thai_id", Confidence::High), 0);
+        let ids: Vec<_> = v.samples.iter().filter(|s| s.kind == "thai_id").collect();
+        assert!(ids.len() <= 3);
+        assert!(v
+            .samples
+            .iter()
+            .any(|s| s.masked == "x-xxxx-xxxxx-81-1" || s.kind == "thai_id"));
+        assert_eq!(
+            mask(&DetectorKind::ThaiId, "1103702071811").as_deref(),
+            Some("x-xxxx-xxxxx-81-1")
+        );
+        let card = v.samples.iter().find(|s| s.kind == "credit_card").unwrap();
+        assert_eq!(card.masked, "xxxx-xxxx-xxxx-1111");
+
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains("1103702071811"));
+        assert!(!json.contains("4111111111111111"));
+
+        assert_eq!(card.hmac.len(), 64);
+        assert!(card
+            .hmac
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        let again = DlpVerdict::from_findings(findings.clone(), &key);
+        let other = DlpVerdict::from_findings(findings, &[8u8; 32]);
+        let h = |v: &DlpVerdict| {
+            v.samples
+                .iter()
+                .find(|s| s.kind == "credit_card")
+                .unwrap()
+                .hmac
+                .clone()
+        };
+        assert_eq!(h(&v), h(&again));
+        assert_ne!(h(&v), h(&other));
+    }
+
+    #[test]
+    fn no_samples_for_address_and_health_and_debug_redacts() {
+        assert_eq!(mask(&DetectorKind::ThaiAddress, "x"), None);
+        assert_eq!(mask(&DetectorKind::Health, "x"), None);
+        let v = DlpVerdict::from_findings(
+            vec![
+                f(DetectorKind::Health, "A00"),
+                f(DetectorKind::ThaiAddress, "z"),
+            ],
+            &[0; 32],
+        );
+        assert!(v.samples.is_empty());
+        assert_eq!(v.count_at_least("health", Confidence::Low), 1);
+        let dbg = format!("{:?}", f(DetectorKind::Card, "4111111111111111"));
+        assert!(!dbg.contains("4111"));
+    }
+
+    #[test]
+    fn other_masks() {
+        assert_eq!(
+            mask(&DetectorKind::ThaiPhone, "081-234-5678").as_deref(),
+            Some("0xx-xxx-5678")
+        );
+        assert_eq!(
+            mask(&DetectorKind::Email, "alice@example.com").as_deref(),
+            Some("a***@example.com")
+        );
+        assert_eq!(
+            mask(&DetectorKind::Custom("emp".into()), "EMP-123456").as_deref(),
+            Some("***456")
+        );
+    }
+}

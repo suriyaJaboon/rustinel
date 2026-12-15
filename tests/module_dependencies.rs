@@ -37,6 +37,7 @@ const LAYERS: &[&[&str]] = &[
     // Features built on the pipeline.
     &[
         "reload", "replay", "platform", "service", "rules", "cli", "update",
+        "dlp", // softnix-dlp
     ],
     &["doctor", "setup"],
     // Wiring. Nothing below may import it.
