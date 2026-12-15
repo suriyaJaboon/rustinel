@@ -53,8 +53,10 @@ pub(crate) struct Opener {
 
 /// The live process table, as far as the worker needs it.
 pub(crate) trait ProcessView: Send + Sync {
-    /// Pids whose image file name is one of `uploaders`.
-    fn uploader_pids(&self, uploaders: &[String]) -> HashSet<u32>;
+    /// Pids whose image file name is one of `uploaders`. `None` when the
+    /// process table could not be read, so the caller keeps its last answer
+    /// instead of treating every uploader as gone.
+    fn uploader_pids(&self, uploaders: &[String]) -> Option<HashSet<u32>>;
     /// Image and start time of `pid` from one query, if it is running.
     fn identity_of(&self, pid: u32) -> Option<Opener>;
 }
@@ -64,14 +66,14 @@ struct SystemProcesses;
 
 impl ProcessView for SystemProcesses {
     #[cfg(windows)]
-    fn uploader_pids(&self, uploaders: &[String]) -> HashSet<u32> {
+    fn uploader_pids(&self, uploaders: &[String]) -> Option<HashSet<u32>> {
         windows_uploader_pids(uploaders)
     }
 
     /// The hook is Windows-only; elsewhere no process is an uploader.
     #[cfg(not(windows))]
-    fn uploader_pids(&self, _uploaders: &[String]) -> HashSet<u32> {
-        HashSet::new()
+    fn uploader_pids(&self, _uploaders: &[String]) -> Option<HashSet<u32>> {
+        Some(HashSet::new())
     }
 
     fn identity_of(&self, pid: u32) -> Option<Opener> {
@@ -83,10 +85,11 @@ impl ProcessView for SystemProcesses {
     }
 }
 
-/// Walks a Toolhelp process snapshot. Any failure yields the pids found so
-/// far (possibly none); the next refresh tries again.
+/// Walks a Toolhelp process snapshot. `None` when the snapshot cannot be
+/// taken or read at all; a walk that stops part-way yields the pids found so
+/// far. The next refresh tries again.
 #[cfg(windows)]
-fn windows_uploader_pids(uploaders: &[String]) -> HashSet<u32> {
+fn windows_uploader_pids(uploaders: &[String]) -> Option<HashSet<u32>> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -100,7 +103,7 @@ fn windows_uploader_pids(uploaders: &[String]) -> HashSet<u32> {
     let mut pids = HashSet::new();
     // SAFETY: takes flags and a pid, no pointers.
     let Ok(raw) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return pids;
+        return None;
     };
     // SAFETY: the call succeeded, so `raw` is a new valid handle owned only
     // here; `OwnedHandle` closes it exactly once on drop.
@@ -113,6 +116,9 @@ fn windows_uploader_pids(uploaders: &[String]) -> HashSet<u32> {
     // SAFETY: `handle` is the live snapshot borrowed from `snapshot`, and
     // `entry` is a live PROCESSENTRY32W whose `dwSize` is set as required.
     let mut more = unsafe { Process32FirstW(handle, &mut entry) }.is_ok();
+    if !more {
+        return None;
+    }
     while more {
         let name = &entry.szExeFile;
         let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
@@ -122,7 +128,7 @@ fn windows_uploader_pids(uploaders: &[String]) -> HashSet<u32> {
         // SAFETY: as for `Process32FirstW` above.
         more = unsafe { Process32NextW(handle, &mut entry) }.is_ok();
     }
-    pids
+    Some(pids)
 }
 
 /// Whether an image file name (not a path) is a configured uploader.
@@ -732,6 +738,14 @@ fn run(shared: &Shared, rx: &Receiver<OpenedFile>) {
     }
 }
 
+/// Replaces the published pid set, or keeps the previous one when the
+/// process table could not be read.
+fn refresh_pids(shared: &Shared, uploaders: &[String]) {
+    if let Some(pids) = shared.view.uploader_pids(uploaders) {
+        shared.pids.store(Arc::new(pids));
+    }
+}
+
 /// Publishes a fresh uploader pid set without blocking the hook, and moves
 /// the hook's drop count into the current detector's counters.
 fn refresh(shared: &Shared) {
@@ -739,10 +753,7 @@ fn refresh(shared: &Shared) {
         shared.pids.store(Arc::default());
         return;
     };
-    let pids = shared
-        .view
-        .uploader_pids(&ctx.detector.settings().uploaders);
-    shared.pids.store(Arc::new(pids));
+    refresh_pids(shared, &ctx.detector.settings().uploaders);
     // Relaxed: statistics counters that order no other memory.
     let dropped = shared.dropped.swap(0, Ordering::Relaxed);
     if dropped > 0 {
@@ -817,9 +828,7 @@ pub(crate) fn sync(
         host: host.clone(),
     })));
     let uploaders = &detector.settings().uploaders;
-    shared
-        .pids
-        .store(Arc::new(shared.view.uploader_pids(uploaders)));
+    refresh_pids(shared, uploaders);
     dlp_hook::register(
         Arc::clone(&shared.pids),
         open_filter(cached_system_volume_prefixes()),
@@ -918,8 +927,8 @@ mod tests {
     }
 
     impl ProcessView for FakeView {
-        fn uploader_pids(&self, _uploaders: &[String]) -> HashSet<u32> {
-            HashSet::new()
+        fn uploader_pids(&self, _uploaders: &[String]) -> Option<HashSet<u32>> {
+            Some(HashSet::new())
         }
         fn identity_of(&self, _pid: u32) -> Option<Opener> {
             let mut answers = self.0.lock().expect("fake view lock");
@@ -1599,5 +1608,40 @@ mod tests {
             assert!(rx.try_recv().is_err(), "the hook is Windows-only");
         }
         dlp_hook::unregister();
+    }
+
+    /// Answers `uploader_pids` from a script; `None` is a failed snapshot.
+    struct PidScript(Mutex<VecDeque<Option<HashSet<u32>>>>);
+
+    impl ProcessView for PidScript {
+        fn uploader_pids(&self, _uploaders: &[String]) -> Option<HashSet<u32>> {
+            self.0
+                .lock()
+                .expect("pid script lock")
+                .pop_front()
+                .flatten()
+        }
+        fn identity_of(&self, _pid: u32) -> Option<Opener> {
+            None
+        }
+    }
+
+    #[test]
+    fn failed_process_snapshot_keeps_the_previous_pid_set() {
+        let view = PidScript(Mutex::new(
+            vec![Some(HashSet::from([4, 8])), None, Some(HashSet::new())].into(),
+        ));
+        let shared = Shared {
+            pids: Arc::default(),
+            dropped: Arc::default(),
+            current: Arc::default(),
+            view: Arc::new(view),
+        };
+        refresh_pids(&shared, &[]);
+        assert_eq!(**shared.pids.load(), HashSet::from([4, 8]));
+        refresh_pids(&shared, &[]);
+        assert_eq!(**shared.pids.load(), HashSet::from([4, 8]), "failure");
+        refresh_pids(&shared, &[]);
+        assert!(shared.pids.load().is_empty(), "a real empty answer applies");
     }
 }
