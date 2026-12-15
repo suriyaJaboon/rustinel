@@ -4,5 +4,5 @@ severity: high
 mode: alert
 trigger: [written]
 detect:
-  thai_id: { min_count: 5, confidence: high }
+  thai_id: { min_count: 20, confidence: low }
 destination: [removable]

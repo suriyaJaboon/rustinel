@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::config::load_settings;
+use super::detectors::Confidence;
 use super::policy::{load_policies, Mode, Policy, Trigger};
 
 fn examples() -> PathBuf {
@@ -40,6 +41,25 @@ fn examples_load() {
     assert!(find(&set.policies, "softnix-dlp-thai-id-to-usb")
         .triggers
         .contains(&Trigger::Written));
+}
+
+/// Bulk-ID examples count checksum-valid IDs at `low`: `high` needs a keyword
+/// near each ID, which spreadsheets rarely have, so they would never fire.
+#[test]
+fn bulk_id_examples_count_checksum_valid_ids_at_low() {
+    let set = load_policies(&examples().join("rules/dlp")).expect("example policies load");
+    for id in [
+        "softnix-dlp-thai-id-to-usb",
+        "softnix-dlp-patients-to-uploader",
+    ] {
+        let rule = find(&set.policies, id)
+            .rules
+            .iter()
+            .find(|r| r.kind_label == "thai_id")
+            .expect("thai_id rule");
+        assert_eq!(rule.threshold.confidence, Confidence::Low, "{id}");
+        assert!(rule.threshold.min_count >= 20, "{id}");
+    }
 }
 
 #[test]

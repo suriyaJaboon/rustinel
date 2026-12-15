@@ -5,7 +5,7 @@ mode: alert
 trigger: [written, opened_by_uploader]
 detect:
   health: { min_count: 5, confidence: high }
-  thai_id: { min_count: 5, confidence: high }
+  thai_id: { min_count: 20, confidence: low }
   custom:
     - name: hn
       pattern: 'HN\d{7}'
