@@ -1,0 +1,8 @@
+id: softnix-dlp-thai-id-to-usb
+title: Thai national IDs written to removable storage
+severity: high
+mode: alert
+trigger: [written]
+detect:
+  thai_id: { min_count: 5, confidence: high }
+destination: [removable]

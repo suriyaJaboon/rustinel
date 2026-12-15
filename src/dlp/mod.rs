@@ -15,3 +15,6 @@ pub(crate) mod verdict;
 pub(crate) mod watch;
 
 pub(crate) use watch::{start, DlpStart};
+
+#[cfg(test)]
+mod examples_tests;
