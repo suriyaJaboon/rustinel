@@ -618,9 +618,9 @@ pub(super) fn decode_kernel_file(
         // Event ID 12 fires for every handle request, including plain opens;
         // the disposition says whether anything was actually created.
         KernelFileRoute::Emit(SensorAction::Create) => {
+            // A disposition that reports an open rather than a creation is the
+            // filter doing its job, not a decode failure.
             crate::dlp_hook::file_opened(record.process_id(), named_path.as_deref()); // softnix-dlp
-                                                                                      // A disposition that reports an open rather than a creation is the
-                                                                                      // filter doing its job, not a decode failure.
             match refine_file_create_action(parser, SensorAction::Create) {
                 Some(action) => action,
                 None => {
