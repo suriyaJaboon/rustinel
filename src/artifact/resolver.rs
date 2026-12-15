@@ -764,7 +764,7 @@ impl ArtifactResolver {
         {
             // softnix-dlp: classify only; no stores, YARA, IOC or PE.
             if plan.needs.dlp {
-                return self.resolve_dlp_only(target, &mut file, size, artifact);
+                return self.resolve_dlp_only(target, &mut file, size, artifact, deadline_at);
             }
             return Ok(artifact);
         }
@@ -1108,7 +1108,10 @@ impl ArtifactResolver {
         // softnix-dlp: a failed classification yields no verdict, not an error.
         if missing.dlp {
             if let Some(dlp) = self.dlp_qualifies(&target.path, size) {
-                artifact.dlp = dlp.classify_artifact(Some(&identity), &target.path, &bytes);
+                if let Some(permit) = dlp.begin(deadline_at) {
+                    artifact.dlp =
+                        dlp.classify_artifact(&permit, Some(&identity), &target.path, &bytes);
+                }
             }
         }
 
@@ -1193,8 +1196,13 @@ impl ArtifactResolver {
         file: &mut File,
         size: u64,
         mut artifact: Artifact,
+        deadline_at: Instant,
     ) -> Result<Artifact, ResolveError> {
         let Some(dlp) = self.dlp_qualifies(&target.path, size) else {
+            return Ok(artifact);
+        };
+        // At most one DLP read at a time, so the pool stays free for YARA/IOC.
+        let Some(permit) = dlp.begin(deadline_at) else {
             return Ok(artifact);
         };
         let mut bytes = Vec::with_capacity(size as usize);
@@ -1212,7 +1220,7 @@ impl ArtifactResolver {
             return Err(self.identity_error());
         }
         if bytes.len() as u64 <= dlp.max_read_bytes() {
-            artifact.dlp = dlp.classify_artifact(identity.as_ref(), &target.path, &bytes);
+            artifact.dlp = dlp.classify_artifact(&permit, identity.as_ref(), &target.path, &bytes);
         }
         Ok(artifact)
     }

@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::alerts::AlertSink;
 use crate::artifact::test_support::*;
@@ -285,7 +286,7 @@ fn dlp_alert_never_reaches_response() {
 }
 
 #[test]
-fn rewrite_same_identity_alerts_once() {
+fn coalesced_writes_alert_once() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("ids.csv");
     std::fs::write(&path, ids_csv()).unwrap();
@@ -301,4 +302,73 @@ fn rewrite_same_identity_alerts_once() {
     assert_eq!(engines(&alerts), vec!["Dlp"], "{alerts:?}");
     assert_eq!(snapshot.written_file_coalesced, 1);
     assert_eq!(snapshot.resolved, 1);
+}
+
+/// Resolves one written CSV directly, with `prepare` adjusting the plan.
+fn resolve_csv(
+    dlp: &Arc<DlpDetector>,
+    prepare: impl FnOnce(&mut crate::artifact::job::ResolvePlan),
+    open_delay: std::time::Duration,
+) -> Artifact {
+    use crate::artifact::job::ResolvePlan;
+    use crate::artifact::resolver::ArtifactResolver;
+    use crate::artifact::snapshot::ResolverState;
+    use crate::artifact::target::ArtifactTarget;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("ids.csv");
+    std::fs::write(&path, ids_csv()).unwrap();
+    let runtime = dlp_runtime(temp.path(), Some(Arc::clone(dlp)));
+    let event = written(&path);
+    let target = ArtifactTarget::from_event(&event, Some(&select_all())).unwrap();
+    let mut plan = ResolvePlan::snapshot(&runtime, &event, &target);
+    assert!(plan.needs.dlp);
+    prepare(&mut plan);
+    let resolver = ArtifactResolver::new(
+        Arc::new(crate::state::HostState::default()),
+        runtime,
+        Arc::new(ResolverState::new()),
+    );
+    resolver
+        .resolve_with_opener(&target, &plan, |path| {
+            std::thread::sleep(open_delay);
+            open_artifact(path)
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn busy_dlp_skips_the_written_file_and_counts_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dlp = dlp_detector(temp.path());
+    let held = dlp.begin(std::time::Instant::now() + Duration::from_secs(10));
+    assert!(held.is_some());
+
+    let artifact = resolve_csv(&dlp, |_| {}, Duration::ZERO);
+
+    assert!(artifact.dlp.is_none());
+    let counters = dlp.counters().snapshot();
+    assert_eq!(counters.skipped_busy, 1);
+    assert_eq!(counters.scanned, 0);
+    drop(held);
+    assert!(resolve_csv(&dlp, |_| {}, Duration::ZERO).dlp.is_some());
+}
+
+#[test]
+fn expired_resolve_does_no_dlp_work() {
+    let temp = tempfile::tempdir().unwrap();
+    let dlp = dlp_detector(temp.path());
+
+    // The deadline passes while the file is being opened, after the
+    // resolver's own pre-open check, so only the DLP gate can stop the work.
+    let artifact = resolve_csv(
+        &dlp,
+        |plan| plan.deadline = Duration::from_millis(20),
+        Duration::from_millis(60),
+    );
+
+    assert!(artifact.dlp.is_none());
+    let counters = dlp.counters().snapshot();
+    assert_eq!(counters.scanned, 0);
+    assert_eq!(counters.timeout, 1);
 }

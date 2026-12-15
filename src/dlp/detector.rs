@@ -1,6 +1,7 @@
 //! Immutable DLP detector: classifies file content and evaluates policies.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,21 @@ pub(crate) struct DlpDetector {
     key: HostKey,
     cache: VerdictCache,
     counters: DlpCounters,
+    /// Artifact classifications in progress; see [`DlpDetector::begin`].
+    busy: AtomicUsize,
+}
+
+/// Concurrent artifact classifications allowed, so DLP never holds more than
+/// one slot of the shared written-file I/O pool.
+const ARTIFACT_PERMITS: usize = 1;
+
+/// Proof that this thread may read and classify one artifact. Released on drop.
+pub(crate) struct DlpPermit<'a>(&'a AtomicUsize);
+
+impl Drop for DlpPermit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 type Finder<'a> = &'a dyn Fn(&str) -> Vec<Finding>;
@@ -64,6 +80,7 @@ impl DlpDetector {
             key: HostKey(key),
             cache: VerdictCache::default(),
             counters: DlpCounters::default(),
+            busy: AtomicUsize::new(0),
         }
     }
 
@@ -157,11 +174,34 @@ impl DlpDetector {
         Ok(verdict)
     }
 
-    /// `classify` for the artifact pipeline, bounded by the classifier's own
-    /// budget. A failure is already counted; it is logged without content
-    /// and yields no verdict, so it never affects the other consumers.
+    /// Claim the right to read and classify one artifact, without waiting.
+    /// `None`, counted as `timeout`, once `deadline` has passed; `None`,
+    /// counted as `skipped_busy`, while another classification holds it.
+    pub(crate) fn begin(&self, deadline: Instant) -> Option<DlpPermit<'_>> {
+        if Instant::now() >= deadline {
+            DlpCounters::bump(&self.counters.timeout);
+            return None;
+        }
+        let claimed = self
+            .busy
+            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+                (n < ARTIFACT_PERMITS).then_some(n + 1)
+            })
+            .is_ok();
+        if !claimed {
+            DlpCounters::bump(&self.counters.skipped_busy);
+            return None;
+        }
+        Some(DlpPermit(&self.busy))
+    }
+
+    /// `classify` for the artifact pipeline under a permit, bounded by the
+    /// classifier's own budget. A failure is already counted; it is logged
+    /// without content and yields no verdict, so it never affects the other
+    /// consumers.
     pub(crate) fn classify_artifact(
         &self,
+        _permit: &DlpPermit<'_>,
         identity: Option<&FileIdentity>,
         path: &Path,
         bytes: &[u8],
@@ -558,6 +598,20 @@ mod tests {
         let again = classify(b"confidential");
         assert!(Arc::ptr_eq(&dirty, &again));
         assert_eq!(d.counters().snapshot().scanned, 2);
+    }
+
+    #[test]
+    fn one_artifact_permit_at_a_time_and_none_past_the_deadline() {
+        let (d, _g) = detector(&[&all_kinds("")]);
+        let first = d.begin(deadline()).expect("free permit");
+        assert!(d.begin(deadline()).is_none());
+        assert_eq!(d.counters().snapshot().skipped_busy, 1);
+        drop(first);
+        let again = d.begin(deadline()).expect("released on drop");
+        drop(again);
+        assert!(d.begin(Instant::now()).is_none());
+        let s = d.counters().snapshot();
+        assert_eq!((s.timeout, s.skipped_busy), (1, 1));
     }
 
     #[test]
