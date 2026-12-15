@@ -294,3 +294,13 @@
 - [x] **Step 4:** Upstream-diff audit: `git diff upstream/main --stat -- . ':!src/dlp' ':!src/dlp_hook.rs' ':!softnix' ':!tests/dlp_*' ':!tests/fixtures/dlp' ':!src/artifact/ingress/dlp_tests.rs' ':!benches/dlp_hook.rs'` lists only files in the Global Constraints list; each has ≥ 1 `softnix-dlp` marker (`git diff upstream/main -- <file> | grep -c softnix-dlp`).
 - [x] **Step 5:** Merge rehearsal: `git fetch upstream && git merge --no-commit --no-ff upstream/main` → no conflicts; `git merge --abort`.
 - [ ] **Step 6: Windows lab VM acceptance (human; record results in the PR description):** first confirm the spec §6.11 assumptions: with the branch build and `debug` logging of hook sends, attach a file in Chrome, Edge, LINE desktop and Outlook and check that each open arrives with a full path from a process named in `uploaders`. Then the four checks in spec §6.10: USB copy alert ≤ 5 s with `destination = removable`; one `opened_by_uploader` alert ≤ 5 s per app and no repeat within 10 min; 30 min of normal browsing → no DLP alert and no noticeable slowdown; no raw values anywhere under `C:\ProgramData\Rustinel\logs`.
+  - Also check, from the final review:
+    - `uploader_memo_hit` is above 0 on repeated opens of an unchanged file.
+    - Attachments through new Outlook (`olk.exe`) and new Teams: note which process opens the file (a WebView2 host?).
+    - 30 minutes of browsing while watching LevelDB `*.log` opens by browsers, plus any false-positive alerts.
+    - `user.*` is present on uploader alerts.
+    - The header pid matches the payload ProcessId on file-create events.
+    - A USB SSD and a USB HDD: what `GetDriveTypeW` reports for each.
+    - An `x:`-prefixed xlsx produced by the Open XML SDK is classified.
+    - An NTFS write held open while content changes, then an uploader open, to check the USN close semantics.
+    - Re-measure the `dlp_hook` bench on Windows.

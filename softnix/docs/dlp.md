@@ -77,7 +77,7 @@ mode: alert
 trigger: [written, opened_by_uploader]
 detect:
   health: { min_count: 5, confidence: high }
-  thai_id: { min_count: 5, confidence: high }
+  thai_id: { min_count: 20, confidence: low }
 destination: [any]
 paths:
   exclude: ['C:\Program Files\']
@@ -98,6 +98,12 @@ processes:
 Each detector takes `min_count` and `confidence` (`high` or `low`).
 Detectors without a checksum default to high thresholds on purpose: they find lists and databases, not ordinary documents.
 A policy with an unknown key or detector is invalid.
+A `min_count` of 0, an empty `trigger` list or an empty `destination` list is invalid too.
+
+A Thai ID is `high` only when one of the ID keywords (such as `บัตรประชาชน` or `national id`) sits within 300 characters of it.
+In a spreadsheet the header is usually far from most rows, so a bulk rule on `high` can stay silent.
+For lists of IDs use `confidence: low` with a higher `min_count`, as the examples do.
+`low` still requires a checksum-valid ID.
 
 ## Audit mode and tuning
 
@@ -133,7 +139,9 @@ Rules that keep the noise down:
 - Files on network shares are not read.
   They are counted as skipped.
 - One alert is raised per file, program and policy every 10 minutes.
-- An unchanged, closed file that was opened again within 60 seconds is not read again.
+- An unchanged file that was opened again within 60 seconds is not read again, but only when its last change-journal (USN) record is a close record.
+  A file still held open for writing is read again.
+  This may rarely apply until it is confirmed in the lab.
 - The trigger does not exist on Linux and macOS.
 
 Only one uploader open is classified at a time.
@@ -203,6 +211,18 @@ It tells you a drive was connected, while the `written` trigger with `destinatio
 - It does not prove that a file was sent, or how much data left.
 - It does not see clipboard, printing or text typed into a web page or chat.
 - It does not read PDF, old `.doc` and `.xls`, images or scanned documents.
+- It decides the file type by its extension.
+  A renamed file is not classified as what it really is.
+  Archives (`.zip`, `.7z`, `.rar`), `.xlsb`, `.ods`, `.odt`, `.xls`, `.doc`, `.pdf` and password-protected Office files are not classified.
+- In `.docx`, `.xlsx` and `.pptx` it does not read comments, headers and footers, text boxes, notes, embedded workbooks or pivot caches.
+- It treats a USB disk that Windows reports as a fixed drive (many external HDDs and SSDs) as `fixed`, so `destination: [removable]` does not match it.
+- It skips files opened from network shares.
+- It matches the sending program by image name only.
+  Tools that are not in the `uploaders` list are not covered, for example `curl`, PowerShell, `rclone`, WinSCP, Slack, Thunderbird and other Chromium-based browsers.
+  A renamed or portable copy of a listed program is not covered.
+  Apps that open files through a WebView2 host are not covered either.
+- It reports the file path as it is.
+  A file name that contains an ID shows that ID in the alert.
 - It does not scan files already on disk.
 - It does not find personal names.
 - It does not read files on network shares.
