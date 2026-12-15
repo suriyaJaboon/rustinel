@@ -280,11 +280,11 @@
 - Create: `softnix/examples/dlp.toml`; `softnix/examples/rules/dlp/thai-id-to-usb.yml`, `card-numbers.yml`, `confidential-keywords.yml`, `patients-to-uploader.yml` (spec §6.6 example), `employee-ids.yml` (custom `EMP-\d{6}`, `mode: audit`), `customer-addresses.yml` (`thai_address`, `mode: audit`); `softnix/examples/rules/sigma/softnix_windows_usb_storage_connected.yml` (Security 6416, `DeviceId|startswith: 'USBSTOR\'`); `softnix/docs/dlp.md`; `softnix/scripts/deploy-dlp-intune.ps1`
 - Test: `tests/dlp_examples.rs`
 
-- [ ] **Step 1: Write failing test** `examples_load`: settings + policies under `softnix/examples` load (6 policies); the Sigma example parses with `rsigma_parser` with `logsource.product == windows`, `service == security`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --test dlp_examples` → FAIL.
-- [ ] **Step 3: Write the files.** `softnix/docs/dlp.md` covers: enabling (copy `dlp.toml` + `rules\dlp\` to `C:\ProgramData\Rustinel\`); GPO/Intune deployment (the script copies files only, never `dlp.key`); "Audit PNP Activity" for 6416; the `opened_by_uploader` trigger, its default list, why sync clients are excluded, and that an open is not proof of an upload; audit mode and threshold tuning; alert fields under `edr.match.dlp`; per-host hashes; Windows-only `destination`/uploader; the non-goals in spec §2.
-- [ ] **Step 4: Run** Step 2 → PASS.
-- [ ] **Step 5: Commit** `docs(dlp): add example policies, USB rule and deployment guide`
+- [x] **Step 1: Write failing test** `examples_load`: settings + policies under `softnix/examples` load (6 policies); the Sigma example parses with `rsigma_parser` with `logsource.product == windows`, `service == security`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --test dlp_examples` → FAIL.
+- [x] **Step 3: Write the files.** `softnix/docs/dlp.md` covers: enabling (copy `dlp.toml` + `rules\dlp\` to `C:\ProgramData\Rustinel\`); GPO/Intune deployment (the script copies files only, never `dlp.key`); "Audit PNP Activity" for 6416; the `opened_by_uploader` trigger, its default list, why sync clients are excluded, and that an open is not proof of an upload; audit mode and threshold tuning; alert fields under `edr.match.dlp`; per-host hashes; Windows-only `destination`/uploader; the non-goals in spec §2.
+- [x] **Step 4: Run** Step 2 → PASS.
+- [x] **Step 5: Commit** `docs(dlp): add example policies, USB rule and deployment guide`
 
 ### Task 12: Branch verification
 
