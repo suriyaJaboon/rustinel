@@ -230,11 +230,11 @@
     }); // softnix-dlp
     ```
 
-- [ ] **Step 1: Write failing tests** (test-only `start_with_interval(args, Duration)`, 50 ms): `absent_dlp_toml_swaps_none_and_stops_when_store_dropped`; `policy_change_is_picked_up` (A → B within 1 s); `invalid_policy_keeps_previous` (malformed YAML → no swap, `warn` logged, last detector still A); `disable_via_enabled_false_swaps_none`.
-- [ ] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::watch` → FAIL.
-- [ ] **Step 3: Implement** per Interfaces; `info` on enable/disable/reload (policy count, generation), `warn` on failure (anyhow text, never content).
-- [ ] **Step 4: Run** Step 2 → PASS; full suite → PASS.
-- [ ] **Step 5: Commit** `feat(dlp): load DLP at startup and reload by polling`
+- [x] **Step 1: Write failing tests** (test-only `start_with_interval(args, Duration)`, 50 ms): `absent_dlp_toml_swaps_none_and_stops_when_store_dropped`; `policy_change_is_picked_up` (A → B within 1 s); `invalid_policy_keeps_previous` (malformed YAML → no swap, `warn` logged, last detector still A); `disable_via_enabled_false_swaps_none`.
+- [x] **Step 2: Run** `RUSTINEL_EBPF_STUB=1 cargo test --locked --lib dlp::watch` → FAIL.
+- [x] **Step 3: Implement** per Interfaces; `info` on enable/disable/reload (policy count, generation), `warn` on failure (anyhow text, never content).
+- [x] **Step 4: Run** Step 2 → PASS; full suite → PASS.
+- [x] **Step 5: Commit** `feat(dlp): load DLP at startup and reload by polling`
 
 ### Task 9: `dlp_hook` and the ETW call site
 
