@@ -74,7 +74,28 @@ pub(crate) fn keyword_near_bytes(
         .nth(window_chars)
         .map_or(text.len(), |(b, _)| end + b);
     let window = text[lo..hi].to_lowercase();
-    lowered_keywords.iter().any(|k| window.contains(k.as_str()))
+    lowered_keywords
+        .iter()
+        .any(|k| contains_keyword(&window, k))
+}
+
+/// Substring match, except that an ASCII-alphanumeric edge of the keyword
+/// must sit on an ASCII word boundary, so `pan` is not found in `company` or
+/// `Japan`. Thai keywords have no word boundaries and match as substrings.
+fn contains_keyword(window: &str, keyword: &str) -> bool {
+    let w = window.as_bytes();
+    let k = keyword.as_bytes();
+    let (Some(&first), Some(&last)) = (k.first(), k.last()) else {
+        return false;
+    };
+    window.match_indices(keyword).any(|(at, _)| {
+        let before_ok = !first.is_ascii_alphanumeric()
+            || at == 0
+            || !w.get(at - 1).is_some_and(u8::is_ascii_alphanumeric);
+        let after_ok = !last.is_ascii_alphanumeric()
+            || !w.get(at + k.len()).is_some_and(u8::is_ascii_alphanumeric);
+        before_ok && after_ok
+    })
 }
 
 /// Byte bounds `[lo, hi)` of the proximity window around `[start, end)`.

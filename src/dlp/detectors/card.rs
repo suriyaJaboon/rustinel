@@ -134,6 +134,18 @@ mod tests {
     }
 
     #[test]
+    fn card_keyword_needs_a_word_boundary() {
+        for t in ["company 4111 1111 1111 1111", "Japan 4111111111111111"] {
+            let f = find_cards(t, &kw());
+            assert_eq!(f[0].confidence, Confidence::Low, "{t}");
+        }
+        for t in ["pan: 4111111111111111", "PAN 4111 1111 1111 1111"] {
+            let f = find_cards(t, &kw());
+            assert_eq!(f[0].confidence, Confidence::High, "{t}");
+        }
+    }
+
+    #[test]
     fn card_keyword_is_high() {
         let f = find_cards("card number: 4111111111111111", &kw());
         assert_eq!(f[0].confidence, Confidence::High);
