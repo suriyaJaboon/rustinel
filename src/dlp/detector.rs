@@ -81,10 +81,11 @@ const CHUNK_BYTES: usize = 1 << 20;
 const CHUNK_OVERLAP: usize = 4096;
 
 /// Splits `text` into chunks of about `size` bytes. Cuts fall after a line
-/// break when one is near, so each chunk is whole lines; otherwise on a char
-/// boundary. Each chunk after the first starts up to `overlap` bytes early,
-/// again at a line start when one is in range. A value or keyword that
-/// straddles a cut is therefore whole in one chunk; the set dedupes repeats.
+/// break when one is near; otherwise on a char boundary that does not split a
+/// run of ASCII letters or digits, so a long number is never cut into two
+/// shorter ones. Each chunk after the first starts up to `overlap` bytes
+/// early, by the same rule. A value or keyword that straddles a cut is
+/// therefore whole in one chunk; the set dedupes repeats.
 fn text_chunks(text: &str, size: usize, overlap: usize) -> Vec<&str> {
     if text.len() <= size {
         return vec![text];
@@ -100,7 +101,8 @@ fn text_chunks(text: &str, size: usize, overlap: usize) -> Vec<&str> {
             end = match bytes[nominal..look].iter().position(|&b| b == b'\n') {
                 Some(i) => nominal + i + 1,
                 None => (nominal..=look)
-                    .find(|&i| text.is_char_boundary(i))
+                    .find(|&i| is_clean_cut(text, i))
+                    .or_else(|| (nominal..=look).find(|&i| text.is_char_boundary(i)))
                     .unwrap_or(text.len()),
             };
         }
@@ -109,15 +111,29 @@ fn text_chunks(text: &str, size: usize, overlap: usize) -> Vec<&str> {
         start = if end >= text.len() {
             end
         } else {
-            match bytes[back..end].iter().position(|&b| b == b'\n') {
+            // A newline at `end - 1` would leave no overlap, so look before it.
+            match bytes
+                .get(back..end - 1)
+                .and_then(|w| w.iter().position(|&b| b == b'\n'))
+            {
                 Some(i) => back + i + 1,
                 None => (back..=end)
-                    .find(|&i| text.is_char_boundary(i))
+                    .find(|&i| is_clean_cut(text, i))
+                    .or_else(|| (back..=end).find(|&i| text.is_char_boundary(i)))
                     .unwrap_or(end),
             }
         };
     }
     chunks
+}
+
+/// A char boundary that does not fall between two ASCII letters or digits.
+fn is_clean_cut(text: &str, at: usize) -> bool {
+    let b = text.as_bytes();
+    text.is_char_boundary(at)
+        && !(at > 0
+            && b.get(at - 1).is_some_and(u8::is_ascii_alphanumeric)
+            && b.get(at).is_some_and(u8::is_ascii_alphanumeric))
 }
 
 impl DlpDetector {
@@ -842,6 +858,46 @@ mod tests {
             counted >= crate::dlp::verdict::MAX_DISTINCT_PER_KIND && counted <= n,
             "{counted}"
         );
+    }
+
+    fn high_ids(chunks: &[&str]) -> (usize, usize) {
+        let mut set = FindingSet::default();
+        for c in chunks {
+            set.add(find_thai_ids(c, &default_keywords(DEFAULT_ID_KEYWORDS)));
+        }
+        let v = set.finish(&[1u8; 32]);
+        (
+            v.count_at_least("thai_id", Confidence::High),
+            v.count_at_least("thai_id", Confidence::Low),
+        )
+    }
+
+    #[test]
+    fn keyword_ending_a_long_line_at_the_cut_still_reaches_the_next_chunk() {
+        // Cut lands in the last line of a 600-byte run; the ID is on the next line.
+        let mut text = "pad pad\n".repeat(186); // 1488 bytes
+        text.push_str(&"x ".repeat(293));
+        text.push_str(" national id\n");
+        text.push_str(&format!("{}\n", valid_id(7)));
+        text.push_str(&"pad pad\n".repeat(500));
+        let chunks = text_chunks(&text, 2048, 256);
+        assert!(chunks.len() > 1);
+        assert_eq!(high_ids(&chunks), high_ids(&[&text]));
+        assert_eq!(high_ids(&[&text]), (1, 1));
+    }
+
+    #[test]
+    fn a_digit_run_is_never_cut_into_a_valid_id() {
+        let mut text = "a ".repeat(1017);
+        text.push(' ');
+        assert_eq!(text.len(), 2035);
+        text.push_str(&valid_id(7));
+        text.push_str("99999");
+        text.push_str(&" b".repeat(300));
+        let chunks = text_chunks(&text, 2048, 256);
+        assert!(chunks.len() > 1);
+        assert_eq!(high_ids(&[&text]), (0, 0));
+        assert_eq!(high_ids(&chunks), (0, 0));
     }
 
     /// A checksum-valid 13-digit ID for each `i` below 10^11.

@@ -166,10 +166,21 @@ mod tests {
             "National Identification Number: 1103702071811",
             "ID Cards: 1103702071811",
         ] {
-            assert_eq!(find_thai_ids(t, &id_kw)[0].confidence, Confidence::High, "{t}");
+            assert_eq!(
+                find_thai_ids(t, &id_kw)[0].confidence,
+                Confidence::High,
+                "{t}"
+            );
         }
-        for t in ["Credit Cards: 4111111111111111", "Card Numbers 4111111111111111"] {
-            assert_eq!(find_cards(t, &card_kw)[0].confidence, Confidence::High, "{t}");
+        for t in [
+            "Credit Cards: 4111111111111111",
+            "Card Numbers 4111111111111111",
+        ] {
+            assert_eq!(
+                find_cards(t, &card_kw)[0].confidence,
+                Confidence::High,
+                "{t}"
+            );
         }
         assert_eq!(
             find_cards("company 4111 1111 1111 1111", &card_kw)[0].confidence,
