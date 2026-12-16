@@ -1,13 +1,12 @@
 //! The shipped example files must load through the real loaders.
 
 use std::path::PathBuf;
-
 use std::time::{Duration, Instant};
 
 use super::config::load_settings;
 use super::detector::DlpDetector;
 use super::detectors::Confidence;
-use super::policy::{load_policies, Destination, Mode, Policy, Trigger};
+use super::policy::{load_policies, Destination, Mode, Policy, PolicyRule, Trigger};
 
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("softnix/examples")
@@ -107,55 +106,81 @@ fn synthetic_card(seed: u32) -> String {
     format!("{body}{}", (10 - sum % 10) % 10)
 }
 
-/// A small synthetic text that satisfies the example policy `id`.
-fn synthetic_text(id: &str) -> String {
-    let lines = |n: u32, f: &dyn Fn(u32) -> String| (0..n).map(f).collect::<Vec<_>>().join("\n");
-    match id {
-        "softnix-dlp-card-numbers" => lines(6, &|i| format!("card number: {}", synthetic_card(i))),
-        "softnix-dlp-confidential-keywords" => "Memo. Strictly Confidential.".to_string(),
-        "softnix-dlp-customer-addresses" => lines(25, &|i| {
-            format!("{}/1 ต.บางรัก อ.เมือง จ.นนทบุรี 11000", 10 + i)
-        }),
-        "softnix-dlp-employee-ids" => lines(25, &|i| format!("EMP-{:06}", 100_000 + i)),
-        "softnix-dlp-patients-to-uploader" | "softnix-dlp-thai-id-to-usb" => {
-            lines(25, &|i| synthetic_thai_id(20 + i))
-        }
-        other => panic!("example policy {other} has no synthetic text; add one to this test"),
+/// Synthetic text holding `n` distinct matches of the detector `rule` counts
+/// at its configured confidence. Keyed by detector label, not by policy.
+fn synthetic_text(rule: &PolicyRule, n: usize) -> String {
+    let n32 = u32::try_from(n).expect("small count");
+    let lines = |f: &dyn Fn(u32) -> String| (0..n32).map(f).collect::<Vec<_>>().join("\n");
+    match rule.kind_label.as_str() {
+        "credit_card" => lines(&|i| format!("card number: {}", synthetic_card(i))),
+        "keyword" => rule
+            .keyword_list
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .take(n)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" and "),
+        "thai_address" => lines(&|i| format!("{}/1 ต.บางรัก อ.เมือง จ.นนทบุรี 11000", 10 + i)),
+        "employee_id" => lines(&|i| format!("EMP-{:06}", 100_000 + i)),
+        "thai_id" => lines(&|i| synthetic_thai_id(20 + i)),
+        "health" => lines(&|i| format!("Diagnosis J{:02}.9", 10 + i)),
+        "hn" => lines(&|i| format!("hospital number: HN{:07}", 1_000_000 + i)),
+        other => panic!("example detector `{other}` has no synthetic text; add one to this test"),
     }
 }
 
-/// Every shipped example must be able to fire: a policy the loader accepts but
-/// no content can satisfy is silent, so it fails here instead of in the field.
+/// Every detector of every shipped example must be able to fire on its own,
+/// under each declared trigger and destination, and must stay silent just
+/// below its threshold. A policy the loader accepts but no content can satisfy
+/// is silent, so it fails here instead of in the field.
 #[test]
-fn every_example_policy_can_match() {
+fn every_example_detector_can_match() {
     let settings = load_settings(&examples().join("dlp.toml")).expect("dlp.toml loads");
     let set = load_policies(&settings.policies_path).expect("example policies load");
-    let ids: Vec<(String, Trigger, Destination)> = set
-        .policies
-        .iter()
-        .map(|p| {
-            let destination = p
-                .destination
-                .iter()
-                .copied()
-                .find(|d| *d != Destination::Any)
-                .unwrap_or(Destination::Removable);
-            (p.id.clone(), p.triggers[0], destination)
-        })
-        .collect();
+    let policies = set.policies.clone();
     let detector = DlpDetector::new(settings, set, [0xA7u8; 32]);
-    assert!(!ids.is_empty());
-    for (id, trigger, destination) in ids {
-        let path = "D:/export/sample.txt";
-        let text = synthetic_text(&id);
+    assert!(!policies.is_empty());
+    // A path no example filters out; a future `paths.include` needs its own fixture path.
+    let path = "D:/export/sample.txt";
+    let classify = |text: &str| {
         let deadline = Instant::now() + Duration::from_secs(10);
-        let verdict = detector
+        detector
             .classify(None, std::path::Path::new(path), text.as_bytes(), deadline)
-            .expect("synthetic text classifies");
-        let hits = detector.evaluate(&verdict, trigger, path, None, destination);
-        assert!(
-            hits.iter().any(|h| h.policy_id == id),
-            "example policy {id} did not match its synthetic text"
-        );
+            .expect("synthetic text classifies")
+    };
+    for p in &policies {
+        let destinations: Vec<Destination> = if p.destination.contains(&Destination::Any) {
+            vec![Destination::Removable, Destination::Fixed]
+        } else {
+            p.destination.clone()
+        };
+        for rule in &p.rules {
+            let label = &rule.kind_label;
+            let min = rule.threshold.min_count;
+            let verdict = classify(&synthetic_text(rule, min + 2));
+            let below = classify(&synthetic_text(rule, min - 1));
+            for &trigger in &p.triggers {
+                for &destination in &destinations {
+                    let fired = |v| {
+                        detector
+                            .evaluate(v, trigger, path, None, destination)
+                            .iter()
+                            .any(|h| h.policy_id == p.id && h.matched.iter().any(|m| &m.0 == label))
+                    };
+                    assert!(
+                        fired(&verdict),
+                        "{}: detector `{label}` never matched its synthetic text ({trigger:?}, {destination:?}, path {path})",
+                        p.id
+                    );
+                    assert!(
+                        !fired(&below),
+                        "{}: detector `{label}` matched below its threshold of {min}",
+                        p.id
+                    );
+                }
+            }
+        }
     }
 }

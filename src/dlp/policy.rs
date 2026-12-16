@@ -266,7 +266,7 @@ fn build(raw: RawPolicy, customs: &mut Vec<CustomPattern>) -> anyhow::Result<Pol
                     }
                     let confidence = c.confidence.unwrap_or(Confidence::High);
                     // Without a nearby keyword a match is only ever `low`.
-                    if c.keywords.is_empty() && confidence == Confidence::High {
+                    if c.keywords.iter().all(String::is_empty) && confidence == Confidence::High {
                         bail!(
                             "policy `{}`: custom pattern `{}` has no `keywords`, so it only yields low-confidence matches and a `high` threshold can never match; add `keywords` or set `confidence: low`",
                             raw.id,
@@ -542,6 +542,19 @@ processes:
                 "{msg}"
             );
         }
+        // Empty strings are dropped by the detector, so they do not count as keywords.
+        for extra in [
+            "      keywords: ['']\n",
+            "      keywords: ['']\n      confidence: high\n",
+        ] {
+            let err = one(d.path(), &format!("{head}{extra}")).unwrap_err();
+            assert!(format!("{err:#}").contains("confidence: low"), "{extra}");
+        }
+        one(
+            d.path(),
+            &format!("{head}      keywords: ['']\n      confidence: low\n"),
+        )
+        .unwrap();
         one(d.path(), &format!("{head}      confidence: low\n")).unwrap();
         one(d.path(), &format!("{head}      keywords: [emp]\n")).unwrap();
     }
