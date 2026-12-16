@@ -7,6 +7,8 @@ pub mod artifact;
 pub mod capture;
 pub mod cli;
 pub mod config;
+pub mod dlp; // softnix-dlp
+pub mod dlp_hook; // softnix-dlp
 pub mod doctor;
 pub mod engine;
 pub mod field_availability;

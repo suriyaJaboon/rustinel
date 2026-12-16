@@ -98,6 +98,7 @@ impl Engine {
                     timespan_secs: correlation.timespan_secs,
                 }),
                 yara: None,
+                dlp: None, // softnix-dlp
             });
         }
 
@@ -166,6 +167,7 @@ impl Engine {
             }),
             correlation: None,
             yara: None,
+            dlp: None, // softnix-dlp
         })
     }
 }

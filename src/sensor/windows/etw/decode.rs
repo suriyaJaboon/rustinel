@@ -620,6 +620,7 @@ pub(super) fn decode_kernel_file(
         KernelFileRoute::Emit(SensorAction::Create) => {
             // A disposition that reports an open rather than a creation is the
             // filter doing its job, not a decode failure.
+            crate::dlp_hook::file_opened(record.process_id(), named_path.as_deref()); // softnix-dlp
             match refine_file_create_action(parser, SensorAction::Create) {
                 Some(action) => action,
                 None => {

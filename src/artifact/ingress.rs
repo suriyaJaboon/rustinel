@@ -313,3 +313,7 @@ impl CanonicalEventHandler for ArtifactEventHandler {
 
 #[cfg(test)]
 mod tests;
+
+// softnix-dlp
+#[cfg(all(test, unix))]
+mod dlp_tests;

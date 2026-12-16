@@ -39,6 +39,29 @@ impl ArtifactResolver {
                 }
             }
         }
+
+        // softnix-dlp: detection only. DLP alerts go to the sink and never to
+        // the response engine.
+        let detectors = artifact.dlp.as_ref().and(self.runtime.detectors.as_ref());
+        let dlp = detectors.and_then(|d| d.dlp());
+        if let (Some(verdict), Some(dlp)) = (&artifact.dlp, dlp) {
+            let path = &job.target.display_path;
+            let image = match job.written_file.as_deref().map(|event| &event.fields) {
+                Some(crate::models::EventFields::FileEvent(file)) => file.image.as_deref(),
+                _ => None,
+            };
+            let destination = crate::dlp::destination::destination_of(std::path::Path::new(path));
+            let trigger = crate::dlp::policy::Trigger::Written;
+            for hit in dlp.evaluate(verdict, trigger, path, image, destination) {
+                let event =
+                    crate::dlp::alert::file_open_event(path, job.target.pid, image, job.platform);
+                let mut alert = crate::dlp::alert::build_alert(&hit, verdict, event);
+                job.describe_subject(&mut alert);
+                if let Some(sink) = &self.runtime.alert_sink {
+                    sink.write_alert(&alert);
+                }
+            }
+        }
     }
 
     pub(super) fn apply_hash_iocs(&self, job: &ArtifactJob, hashes: &ComputedHashes) {

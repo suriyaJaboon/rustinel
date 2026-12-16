@@ -1,0 +1,8 @@
+id: softnix-dlp-customer-addresses
+title: Customer address lists (audit)
+severity: medium
+mode: audit
+trigger: [written]
+detect:
+  thai_address: { min_count: 20, confidence: high }
+destination: [removable]

@@ -134,6 +134,23 @@ impl ResolvePlan {
             }
         }
 
+        // softnix-dlp: written files a `written` DLP policy wants.
+        let written = target.kind == ArtifactKind::WrittenFile;
+        if let (Some(dlp), EventFields::FileEvent(file)) = (
+            runtime
+                .detectors
+                .as_ref()
+                .filter(|_| written)
+                .and_then(|d| d.dlp()),
+            &event.normalized().fields,
+        ) {
+            let trigger = crate::dlp::policy::Trigger::Written;
+            if dlp.wants(trigger, &target.display_path, file.image.as_deref()) {
+                needs.dlp = true;
+                max_read_bytes = max_read_bytes.max(dlp.max_read_bytes());
+            }
+        }
+
         Self {
             needs,
             deferred,
