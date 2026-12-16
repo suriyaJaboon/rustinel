@@ -79,20 +79,28 @@ pub(crate) fn keyword_near_bytes(
         .any(|k| contains_keyword(&window, k))
 }
 
-/// Substring match, except that an ASCII-alphanumeric edge of the keyword
-/// must sit on an ASCII word boundary, so `pan` is not found in `company` or
-/// `Japan`. Thai keywords have no word boundaries and match as substrings.
+/// Longest ASCII keyword that must also end on a word boundary.
+const SHORT_KEYWORD_LEN: usize = 3;
+
+/// Substring match with ASCII word boundaries. An ASCII keyword of at most
+/// [`SHORT_KEYWORD_LEN`] bytes needs a boundary on both sides, so `pan` is not
+/// found in `company`, `Japan` or `pans`. A longer one needs only a leading
+/// boundary, so plurals and compounds (`cards`, `national identification`)
+/// match. An edge that is not ASCII-alphanumeric is never checked, and Thai
+/// keywords have no word boundaries and match as substrings.
 fn contains_keyword(window: &str, keyword: &str) -> bool {
     let w = window.as_bytes();
     let k = keyword.as_bytes();
     let (Some(&first), Some(&last)) = (k.first(), k.last()) else {
         return false;
     };
+    let short = keyword.is_ascii() && k.len() <= SHORT_KEYWORD_LEN;
     window.match_indices(keyword).any(|(at, _)| {
         let before_ok = !first.is_ascii_alphanumeric()
             || at == 0
             || !w.get(at - 1).is_some_and(u8::is_ascii_alphanumeric);
-        let after_ok = !last.is_ascii_alphanumeric()
+        let after_ok = !short
+            || !last.is_ascii_alphanumeric()
             || !w.get(at + k.len()).is_some_and(u8::is_ascii_alphanumeric);
         before_ok && after_ok
     })
@@ -144,5 +152,42 @@ mod tests {
         // match is the single X at char offset 21
         assert!(keyword_near(&text, 21, 22, &kw, 25));
         assert!(!keyword_near(&text, 21, 22, &kw, 5));
+    }
+
+    #[test]
+    fn long_keyword_needs_only_a_leading_boundary() {
+        use crate::dlp::detectors::{
+            default_keywords, find_cards, find_thai_ids, Confidence, DEFAULT_CARD_KEYWORDS,
+            DEFAULT_ID_KEYWORDS,
+        };
+        let id_kw = default_keywords(DEFAULT_ID_KEYWORDS);
+        let card_kw = default_keywords(DEFAULT_CARD_KEYWORDS);
+        for t in [
+            "National Identification Number: 1103702071811",
+            "ID Cards: 1103702071811",
+        ] {
+            assert_eq!(find_thai_ids(t, &id_kw)[0].confidence, Confidence::High, "{t}");
+        }
+        for t in ["Credit Cards: 4111111111111111", "Card Numbers 4111111111111111"] {
+            assert_eq!(find_cards(t, &card_kw)[0].confidence, Confidence::High, "{t}");
+        }
+        assert_eq!(
+            find_cards("company 4111 1111 1111 1111", &card_kw)[0].confidence,
+            Confidence::Low
+        );
+    }
+
+    #[test]
+    fn short_keyword_needs_both_boundaries_and_long_one_a_leading_boundary() {
+        let kw = |k: &str| vec![k.to_string()];
+        assert!(keyword_near("pan x", 4, 5, &kw("pan"), 25));
+        assert!(!keyword_near("pans x", 5, 6, &kw("pan"), 25));
+        assert!(!keyword_near("panx x", 5, 6, &kw("pan"), 25));
+        assert!(keyword_near("card x", 5, 6, &kw("card"), 25));
+        assert!(keyword_near("cards x", 6, 7, &kw("card"), 25));
+        assert!(!keyword_near("xcard x", 6, 7, &kw("card"), 25));
+        // A custom keyword is also found inside the matched value.
+        assert!(keyword_near("patients: 5", 10, 11, &kw("patient"), 25));
+        assert!(keyword_near("PATIENT12345", 0, 12, &kw("patient"), 25));
     }
 }

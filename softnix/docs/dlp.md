@@ -21,6 +21,13 @@ Thai digits are read as ASCII digits.
 Counts are of distinct values, so one number repeated 100 times counts once.
 A keyword counts only when it sits within 300 characters of the value.
 
+Matching rules for the keywords of a `custom` pattern (`custom[].keywords`) and for the built-in ID and card keywords, which are case-insensitive:
+- An ASCII keyword of 3 characters or fewer (such as `pan`) must stand alone as a word, so it is not found in `company` or `pans`.
+- A longer ASCII keyword needs a word start only, so `card` also matches `cards` and `patient` matches `patients`.
+- Thai and other non-ASCII keywords match anywhere, as plain text.
+
+The `keywords` detector is different: it is a plain substring match with no word rules.
+
 Files are read as `.txt`, `.csv`, `.tsv`, `.json`, `.xml`, `.log`, `.sql`, `.md`, `.docx`, `.docm`, `.xlsx`, `.xlsm`, `.pptx` and `.pptm`.
 Other types are counted as skipped and never alerted.
 
