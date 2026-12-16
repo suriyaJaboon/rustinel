@@ -102,7 +102,7 @@ fn create_new_private(path: &Path) -> std::io::Result<std::fs::File> {
     }
     let handle = handle.map_err(|e| {
         // Map ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS so callers see AlreadyExists.
-        std::io::Error::from_raw_os_error((e.code().0 & 0xFFFF) as i32)
+        std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF)
     })?;
     // SAFETY: `handle` is a freshly created, owned file handle.
     Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
