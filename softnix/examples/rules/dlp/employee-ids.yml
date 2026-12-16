@@ -8,3 +8,4 @@ detect:
     - name: employee_id
       pattern: 'EMP-\d{6}'
       min_count: 20
+      confidence: low

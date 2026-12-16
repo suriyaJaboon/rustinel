@@ -235,6 +235,22 @@ fn build(raw: RawPolicy, customs: &mut Vec<CustomPattern>) -> anyhow::Result<Pol
                 };
                 let mut r = rule(&DetectorKind::Keyword, &t, 1);
                 r.count_label = format!("keyword#{}#{}", raw.id, rules.len());
+                // One finding per distinct keyword, so a larger `min_count` never matches.
+                let distinct = k
+                    .list
+                    .iter()
+                    .filter(|w| !w.is_empty())
+                    .map(|w| w.to_lowercase())
+                    .collect::<HashSet<_>>()
+                    .len();
+                if r.threshold.min_count > distinct {
+                    bail!(
+                        "policy `{}`: `detect.keywords.min_count` ({}) is larger than the number of distinct keywords ({}), so it can never match",
+                        raw.id,
+                        r.threshold.min_count,
+                        distinct
+                    );
+                }
                 r.keyword_list = Some(k.list);
                 rules.push(r);
             }
@@ -248,13 +264,22 @@ fn build(raw: RawPolicy, customs: &mut Vec<CustomPattern>) -> anyhow::Result<Pol
                     if customs.iter().any(|x| x.name() == c.name) {
                         bail!("duplicate custom pattern name `{}`", c.name);
                     }
+                    let confidence = c.confidence.unwrap_or(Confidence::High);
+                    // Without a nearby keyword a match is only ever `low`.
+                    if c.keywords.is_empty() && confidence == Confidence::High {
+                        bail!(
+                            "policy `{}`: custom pattern `{}` has no `keywords`, so it only yields low-confidence matches and a `high` threshold can never match; add `keywords` or set `confidence: low`",
+                            raw.id,
+                            c.name
+                        );
+                    }
                     let pattern = CustomPattern::new(&c.name, &c.pattern, c.keywords)?;
                     rules.push(PolicyRule {
                         count_label: c.name.clone(),
                         kind_label: c.name,
                         threshold: Threshold {
                             min_count: c.min_count,
-                            confidence: c.confidence.unwrap_or(Confidence::High),
+                            confidence,
                         },
                         keyword_list: None,
                     });
@@ -422,7 +447,7 @@ processes:
     #[test]
     fn custom_names_must_be_unique_and_not_builtin() {
         let c = |name: &str| {
-            format!("id: {name}\ntitle: t\nseverity: low\ndetect:\n  custom:\n    - name: {name}\n      pattern: 'A\\d'\n      min_count: 1\n")
+            format!("id: {name}\ntitle: t\nseverity: low\ndetect:\n  custom:\n    - name: {name}\n      pattern: 'A\\d'\n      min_count: 1\n      confidence: low\n")
         };
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("1.yml"), c("emp").replace("id: emp", "id: a")).unwrap();
@@ -457,7 +482,7 @@ processes:
             ),
             (
                 format!(
-                    "{head}detect:\n  custom:\n    - {{ name: n, pattern: 'x', min_count: 0 }}\n"
+                    "{head}detect:\n  custom:\n    - {{ name: n, pattern: 'x', min_count: 0, confidence: low }}\n"
                 ),
                 "min_count",
             ),
@@ -474,5 +499,50 @@ processes:
             let err = one(d.path(), &yaml).unwrap_err();
             assert!(format!("{err:#}").contains(needle), "{yaml}: {err:#}");
         }
+    }
+
+    #[test]
+    fn keywords_min_count_cannot_exceed_distinct_keywords() {
+        let head = "id: kw\ntitle: t\nseverity: low\ndetect:\n  keywords:\n";
+        let d = tempfile::tempdir().unwrap();
+        let err = one(
+            d.path(),
+            &format!("{head}    list: [alpha, beta]\n    min_count: 3\n"),
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("`kw`") && msg.contains("(3)") && msg.contains("(2)"),
+            "{msg}"
+        );
+        // Case variants, duplicates and empty entries are not distinct keywords.
+        let err = one(
+            d.path(),
+            &format!("{head}    list: [Alpha, alpha, '']\n    min_count: 2\n"),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("(1)"));
+        // Boundary: equal to the distinct count is accepted.
+        one(
+            d.path(),
+            &format!("{head}    list: [alpha, beta]\n    min_count: 2\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn custom_without_keywords_needs_low_confidence() {
+        let head = "id: cu\ntitle: t\nseverity: low\ndetect:\n  custom:\n    - name: n\n      pattern: 'A\\d'\n      min_count: 1\n";
+        let d = tempfile::tempdir().unwrap();
+        for extra in ["", "      confidence: high\n"] {
+            let err = one(d.path(), &format!("{head}{extra}")).unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("`cu`") && msg.contains("keywords") && msg.contains("confidence: low"),
+                "{msg}"
+            );
+        }
+        one(d.path(), &format!("{head}      confidence: low\n")).unwrap();
+        one(d.path(), &format!("{head}      keywords: [emp]\n")).unwrap();
     }
 }

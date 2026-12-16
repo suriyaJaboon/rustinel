@@ -2,9 +2,12 @@
 
 use std::path::PathBuf;
 
+use std::time::{Duration, Instant};
+
 use super::config::load_settings;
+use super::detector::DlpDetector;
 use super::detectors::Confidence;
-use super::policy::{load_policies, Mode, Policy, Trigger};
+use super::policy::{load_policies, Destination, Mode, Policy, Trigger};
 
 fn examples() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("softnix/examples")
@@ -71,4 +74,88 @@ fn usb_sigma_example_parses() {
     let logsource = &collection.rules[0].logsource;
     assert_eq!(logsource.product.as_deref(), Some("windows"));
     assert_eq!(logsource.service.as_deref(), Some("security"));
+}
+
+/// Thai national ID with a valid mod-11 checksum, varied by `seed`.
+fn synthetic_thai_id(seed: u32) -> String {
+    let mut d = [1u8, 1, 0, 3, 7, 0, 2, 0, 7, 1, 8, 1, 0];
+    d[11] = (seed % 10) as u8;
+    d[10] = ((seed / 10) % 10) as u8;
+    let sum: u32 = d[..12]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| u32::from(*x) * (13 - i as u32))
+        .sum();
+    d[12] = ((11 - sum % 11) % 10) as u8;
+    d.iter().map(|x| char::from(b'0' + x)).collect()
+}
+
+/// 16-digit Luhn-valid number in the Visa test range, varied by `seed`.
+fn synthetic_card(seed: u32) -> String {
+    let body = format!("411111111{seed:06}");
+    let mut sum = 0;
+    for (i, c) in body.chars().rev().enumerate() {
+        let mut v = c.to_digit(10).unwrap_or(0);
+        if i % 2 == 0 {
+            v *= 2;
+            if v > 9 {
+                v -= 9;
+            }
+        }
+        sum += v;
+    }
+    format!("{body}{}", (10 - sum % 10) % 10)
+}
+
+/// A small synthetic text that satisfies the example policy `id`.
+fn synthetic_text(id: &str) -> String {
+    let lines = |n: u32, f: &dyn Fn(u32) -> String| (0..n).map(f).collect::<Vec<_>>().join("\n");
+    match id {
+        "softnix-dlp-card-numbers" => lines(6, &|i| format!("card number: {}", synthetic_card(i))),
+        "softnix-dlp-confidential-keywords" => "Memo. Strictly Confidential.".to_string(),
+        "softnix-dlp-customer-addresses" => lines(25, &|i| {
+            format!("{}/1 ต.บางรัก อ.เมือง จ.นนทบุรี 11000", 10 + i)
+        }),
+        "softnix-dlp-employee-ids" => lines(25, &|i| format!("EMP-{:06}", 100_000 + i)),
+        "softnix-dlp-patients-to-uploader" | "softnix-dlp-thai-id-to-usb" => {
+            lines(25, &|i| synthetic_thai_id(20 + i))
+        }
+        other => panic!("example policy {other} has no synthetic text; add one to this test"),
+    }
+}
+
+/// Every shipped example must be able to fire: a policy the loader accepts but
+/// no content can satisfy is silent, so it fails here instead of in the field.
+#[test]
+fn every_example_policy_can_match() {
+    let settings = load_settings(&examples().join("dlp.toml")).expect("dlp.toml loads");
+    let set = load_policies(&settings.policies_path).expect("example policies load");
+    let ids: Vec<(String, Trigger, Destination)> = set
+        .policies
+        .iter()
+        .map(|p| {
+            let destination = p
+                .destination
+                .iter()
+                .copied()
+                .find(|d| *d != Destination::Any)
+                .unwrap_or(Destination::Removable);
+            (p.id.clone(), p.triggers[0], destination)
+        })
+        .collect();
+    let detector = DlpDetector::new(settings, set, [0xA7u8; 32]);
+    assert!(!ids.is_empty());
+    for (id, trigger, destination) in ids {
+        let path = "D:/export/sample.txt";
+        let text = synthetic_text(&id);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let verdict = detector
+            .classify(None, std::path::Path::new(path), text.as_bytes(), deadline)
+            .expect("synthetic text classifies");
+        let hits = detector.evaluate(&verdict, trigger, path, None, destination);
+        assert!(
+            hits.iter().any(|h| h.policy_id == id),
+            "example policy {id} did not match its synthetic text"
+        );
+    }
 }

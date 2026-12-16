@@ -106,6 +106,8 @@ Each detector takes `min_count` and `confidence` (`high` or `low`).
 Detectors without a checksum default to high thresholds on purpose: they find lists and databases, not ordinary documents.
 A policy with an unknown key or detector is invalid.
 A `min_count` of 0, an empty `trigger` list or an empty `destination` list is invalid too.
+`keywords.min_count` counts distinct keywords, so it cannot exceed the length of the list; the loader rejects a larger value.
+A `custom` pattern without `keywords` only yields low-confidence matches, so it needs `confidence: low`; the loader rejects it otherwise.
 
 A Thai ID is `high` only when one of the ID keywords (such as `บัตรประชาชน` or `national id`) sits within 300 characters of it.
 In a spreadsheet the header is usually far from most rows, so a bulk rule on `high` can stay silent.

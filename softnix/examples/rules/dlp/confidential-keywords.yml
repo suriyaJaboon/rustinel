@@ -6,5 +6,5 @@ trigger: [written]
 detect:
   keywords:
     list: ['strictly confidential', 'ลับมาก']
-    min_count: 3
+    min_count: 1
 destination: [removable]
