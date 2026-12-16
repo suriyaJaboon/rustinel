@@ -28,6 +28,7 @@
 | 2.6 | **ไฟล์ archive เข้ารหัส/ขนาดใหญ่ถูกเขียนลง USB หรือ sync folder** | ปิดช่องหลบด้วยการเข้ารหัสก่อนคัดลอก (ไม่ต้องดูเนื้อหา) | ทำเป็น Sigma rule ได้เมื่อมี 2.5 |
 | 2.7 | ขยายชนิดไฟล์: PDF (Flate stream), network share (UNC) | ลูกค้าองค์กรเก็บไฟล์บน file share มาก | UNC: upstream ข้ามเพราะเปิดไฟล์ทาง network อาจค้างหลายวินาที ต้องออกแบบ worker แยก |
 | 2.8 | แยกตัวดึงข้อความไปรันใน process สิทธิ์ต่ำ (AppContainer / seccomp) | parser อ่านไฟล์ทุกไฟล์ด้วยสิทธิ์ SYSTEM/root เป็นเป้าโจมตี | |
+| 2.9 | **Clipboard: ตรวจเมื่อผู้ใช้ copy ข้อความที่มีข้อมูลอ่อนไหว** (ยังตรวจจับอย่างเดียว) | ปิดช่องหลบ "เปิดไฟล์แล้ว copy เนื้อหาไปวางในเว็บ/แชท" ซึ่ง trigger แบบไฟล์ไม่เห็น | service (session 0) อ่าน clipboard ของผู้ใช้ไม่ได้ ต้องมี **helper ใน user session** (เริ่มตอน logon) ฟัง `AddClipboardFormatListener` บน Windows, จำแนกข้อความด้วย detector เดิมในเครื่อง แล้วส่งเฉพาะ verdict (mask/HMAC เหมือน Phase 1) ให้ service ผ่าน named pipe; ห้ามส่งหรือเก็บข้อความดิบ; รู้ได้ว่า copy จากโปรแกรมไหน (เจ้าของ clipboard) แต่ไม่รู้ว่าไปวางที่ไหน; macOS ใช้ `NSPasteboard.changeCount`, Linux (X11/Wayland) ยาก ทำทีหลัง; helper ตัวเดียวกันใช้กับ UX "เตือนผู้ใช้" ของ Phase 3 ได้ |
 
 **เงื่อนไขเริ่ม Phase 2** (ข้อใดข้อหนึ่ง):
 - Phase 1 ใช้งานจริงกับลูกค้าอย่างน้อย 1 ราย และ FP อยู่ในระดับที่ analyst รับได้
@@ -38,6 +39,7 @@
 - จะเสนอ 2.1 / 2.2 / 2.5 กลับ upstream หรือไม่ (ถ้า upstream รับ จะลดภาระดูแล fork มาก)
 - ต้องมีช่องทางกระจาย policy ของ Softnix เอง (แทน GPO/Intune) หรือยัง
 - จะใช้ HMAC key ร่วมทั้งองค์กรเพื่อ correlate ข้ามเครื่องหรือไม่ (ต้องมีระบบกระจาย/หมุน key)
+- 2.9 ต้องเพิ่ม component ใหม่ (helper ใน user session) และตรวจทุกครั้งที่ผู้ใช้ copy: ต้องตกลงเรื่อง privacy กับลูกค้า (แจ้งพนักงาน, เปิด/ปิดได้ต่อ policy) ก่อนทำ
 
 ## Phase 3: บล็อก
 
@@ -64,7 +66,7 @@
 
 - TLS interception (ทำลายความน่าเชื่อถือและ privacy, แอปที่ pin certificate พัง)
 - OCR / ML classifier
-- อ่านเนื้อหา clipboard จาก service (session 0 อ่าน clipboard ของผู้ใช้ไม่ได้โดยตรง)
+- อ่านเนื้อหา clipboard จาก service โดยตรง (session 0 อ่าน clipboard ของผู้ใช้ไม่ได้) — ใช้ helper ใน user session ตาม 2.9 แทน
 
 ## สิ่งที่ Phase 1 ต้องไม่ปิดทาง (ตรวจตอน review Phase 1)
 
