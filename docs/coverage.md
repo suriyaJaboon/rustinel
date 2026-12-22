@@ -1,3 +1,7 @@
+---
+description: Compare endpoint telemetry and Sigma field coverage across Windows (ETW), Linux (eBPF), and macOS (Endpoint Security).
+---
+
 # Platform coverage
 
 ## What each platform collects
@@ -128,13 +132,13 @@ A rule can load without error and still never fire, in two ways:
 ## Field availability
 
 <!-- BEGIN GENERATED FIELD AVAILABILITY -->
-Generated from `FIELD_AVAILABILITY`.
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. -->
 These count fields, not rules: a rule that references a `Never` field inside an `or` branch can still fire.
 
 | View | Platform | Always | Conditional | Never |
 | --- | --- | ---: | ---: | ---: |
 | `sysmon` | windows | 225 | 1172 | 70 |
-| `sysmon` | linux | 142 | 159 | 59 |
+| `sysmon` | linux | 142 | 165 | 59 |
 | `sysmon` | macos | 27 | 31 | 28 |
 | `auditd` | linux | 15 | 23 | 47 |
 

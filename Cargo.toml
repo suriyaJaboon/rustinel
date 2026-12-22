@@ -1,6 +1,6 @@
 [package]
 name = "rustinel"
-version = "1.12.0"
+version = "1.13.0"
 edition = "2021"
 authors = []
 description = "Open-source EDR for Windows, Linux, and macOS with Sigma, YARA, and IOC detection"
@@ -28,8 +28,8 @@ panic = "abort"
 # Sigma detection engine: rule parsing (rsigma-parser) plus stateless detection
 # and stateful correlation evaluation (rsigma-eval). Rustinel keeps ownership of
 # normalization, logsource routing, ECS alerts, hot reload, and IOC/YARA.
-rsigma-parser = "0.28"
-rsigma-eval = "0.28"
+rsigma-parser = "0.29"
+rsigma-eval = "0.29"
 
 regex = "1.10"
 
@@ -104,7 +104,7 @@ endpoint-sec-sys = "0.6"
 # Process/socket inspection for best-effort PID attribution of captured flows.
 libproc = "0.15"
 # Mach VM APIs for YARA process-memory scanning (task_for_pid, mach_vm_read).
-mach2 = "0.7"
+mach2 = "0.8"
 
 # Windows-specific
 [target.'cfg(windows)'.dependencies]
@@ -113,7 +113,7 @@ goblin = { version = "0.10", default-features = false, features = ["std", "pe32"
 memmap2 = "0.9"
 ferrisetw = "1.2"
 roxmltree = "0.21"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_EventLog", "Win32_System_Registry", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_System_Ioctl"] } # softnix-dlp: Win32_System_IO, Win32_System_Ioctl (file USN)
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_EventLog", "Win32_System_Registry", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_System_Ioctl"] } # softnix-dlp: Win32_System_IO, Win32_System_Ioctl (file USN)
 windows-service = "0.8.1"
 
 [build-dependencies]

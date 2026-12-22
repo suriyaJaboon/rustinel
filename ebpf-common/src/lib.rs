@@ -8,7 +8,9 @@
 #![no_std]
 
 pub mod activity_abi;
+pub mod argv;
 pub mod events;
+pub mod exec_file_abi;
 pub mod file_identity_abi;
 pub mod socket_tuple_abi;
 pub mod task_identity_abi;

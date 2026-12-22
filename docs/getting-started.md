@@ -1,3 +1,7 @@
+---
+description: Install Rustinel locally on Windows, Linux, or macOS, run the agent, and trigger your first ECS alert in minutes.
+---
+
 # Quickstart
 
 Install Rustinel into a local folder, run it, and trigger the bundled demo rule.
@@ -59,6 +63,9 @@ whoami
 ```
 
 Rustinel prints the detection in its console.
+On Windows, the whole sequence looks like this:
+
+[![Rustinel running in an elevated PowerShell, with whoami in a second terminal triggering the demo rule](images/quickstart-windows.gif)](images/quickstart-windows.gif)
 
 ## 4. Read the alert
 
@@ -78,10 +85,15 @@ Alerts are written to `logs/alerts.json.<date>` inside the install folder:
     Get-Content .\rustinel\logs\alerts.json.*
     ```
 
-Each line is one alert in [ECS format](output.md).
+Each line is one alert in [ECS format](output.md), for example:
 
-No alert?
-Run `sudo ./rustinel doctor` (`.\rustinel.exe doctor` on Windows) and see [Troubleshooting](troubleshooting.md#no-alerts).
+```json
+{"@timestamp":"2026-08-16T21:00:05Z","event.kind":"alert","rule.name":"Example - Whoami Execution (Linux)","edr.rule.severity":"Low","process.executable":"/usr/bin/whoami"}
+```
+
+!!! tip "No alert?"
+
+    Run `sudo ./rustinel doctor` (`.\rustinel.exe doctor` on Windows) and see [Troubleshooting](troubleshooting.md#no-alerts).
 
 ## Next steps
 

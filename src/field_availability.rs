@@ -56,6 +56,8 @@ const SINCE_DEFENDER: Option<&str> = Some("1.9.0");
 const SINCE_WMI_OPERATIONAL: Option<&str> = Some("1.9.0");
 /// Derived DNS name fields (#801).
 const SINCE_DNS_DERIVED: Option<&str> = Some("1.11.0");
+/// Linux executed file and invoked path (#952).
+const SINCE_EXECUTED_FILE: Option<&str> = Some("1.13.0");
 const SINCE_PROCESS_ANCESTRY: Option<&str> = Some("1.12.0");
 /// Application channel collection (#316).
 const SINCE_APPLICATION: Option<&str> = Some("1.9.0");
@@ -1819,6 +1821,31 @@ const LINUX_PROCESS: &[FieldContract] = &[
     ANCESTOR_IMAGES,
     always("Image", SINCE_BASELINE),
     always("ImageSource", SINCE_1_6_0),
+    conditional(
+        "ExecPath",
+        SINCE_EXECUTED_FILE,
+        "the exec tracepoint supplied the invoked path",
+    ),
+    conditional(
+        "ExecMemfd",
+        SINCE_EXECUTED_FILE,
+        "runtime BTF resolves the executed file and the kernel read succeeds",
+    ),
+    conditional(
+        "ExecUnlinked",
+        SINCE_EXECUTED_FILE,
+        "runtime BTF resolves the executed file and the kernel read succeeds",
+    ),
+    conditional(
+        "ExecSuid",
+        SINCE_EXECUTED_FILE,
+        "runtime BTF resolves the executed file and the kernel read succeeds",
+    ),
+    conditional(
+        "ExecSgid",
+        SINCE_EXECUTED_FILE,
+        "runtime BTF resolves the executed file and the kernel read succeeds",
+    ),
     always("ProcessId", SINCE_BASELINE),
     always("RealUserId", SINCE_1_6_0),
     always("RealGroupId", SINCE_1_6_0),
@@ -1870,7 +1897,7 @@ const LINUX_PROCESS: &[FieldContract] = &[
     conditional(
         "ImageTruncated",
         SINCE_1_6_0,
-        "the raw exec filename exceeded the kernel capture buffer",
+        "Image fell back to the invoked path and that path exceeded the kernel capture buffer",
     ),
     conditional(
         "CommandLine",
@@ -1886,6 +1913,11 @@ const LINUX_PROCESS: &[FieldContract] = &[
         "ParentImage",
         SINCE_BASELINE,
         "measured at fork or available from process state",
+    ),
+    conditional(
+        "ParentExecPath",
+        SINCE_EXECUTED_FILE,
+        "the parent's exec was observed, or it was forked from a process whose exec was",
     ),
     conditional(
         "ParentCommandLine",
@@ -4436,8 +4468,7 @@ pub fn unavailable_fields_markdown() -> String {
 
     let mut output = String::from(
         "<!-- BEGIN GENERATED FIELD AVAILABILITY -->\n\
-This table is generated from `FIELD_AVAILABILITY` in `src/field_availability.rs`.\n\
-Edit that table and run `cargo run --bin generate-docs`.\n\n\
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. Edit that table and run `cargo run --bin generate-docs`. -->\n\n\
 | View | Platform | Category | Event / action | Source | Unavailable field | Reason |\n\
 | --- | --- | --- | --- | --- | --- | --- |\n",
     );
@@ -4481,7 +4512,7 @@ Edit that table and run `cargo run --bin generate-docs`.\n\n\
 pub fn coverage_markdown() -> String {
     let mut output = String::from(
         "<!-- BEGIN GENERATED FIELD AVAILABILITY -->\n\
-Generated from `FIELD_AVAILABILITY`.\n\
+<!-- Generated from FIELD_AVAILABILITY in src/field_availability.rs. -->\n\
 These count fields, not rules: a rule that references a `Never` field inside an `or` branch can still fire.\n\n\
 | View | Platform | Always | Conditional | Never |\n\
 | --- | --- | ---: | ---: | ---: |\n",

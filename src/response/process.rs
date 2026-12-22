@@ -1,11 +1,68 @@
 //! Keep the validated process reference alive until termination.
 
+use crate::models::{CanonicalEvent, EventFields};
 use crate::utils::ProcessIdentity;
+use crate::vocab::ProcessStartKey;
 
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+/// When the alerted process started, in the units of a live identity query:
+/// `/proc` clock ticks on Linux, the native start time elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessStart {
+    pub(super) pid: u32,
+    /// Birth time, compared exactly.
+    pub(super) start_time: Option<u64>,
+    /// Latest birth time the process can have, when only a later sighting of
+    /// it was measured. Linux only.
+    pub(super) latest_start: Option<u64>,
+}
+
+impl ProcessStart {
+    /// A birth time already in live query units.
+    pub(crate) fn born(pid: u32, start_time: u64) -> Self {
+        Self {
+            pid,
+            start_time: Some(start_time),
+            latest_start: None,
+        }
+    }
+
+    /// The start a sensor event measured for the process it is attributed to.
+    pub(crate) fn from_event(event: &CanonicalEvent) -> Option<Self> {
+        if let (Some(pid), EventFields::ProcessCreation(fields)) =
+            (event.pid, &event.normalized().fields)
+        {
+            #[cfg(target_os = "linux")]
+            let birth = fields
+                .linux_identity
+                .kernel_start_boottime
+                .map(super::proc_start_ticks);
+            #[cfg(not(target_os = "linux"))]
+            let birth = fields.process_start_time;
+            if let Some(birth) = birth {
+                return Some(Self::born(pid, birth));
+            }
+        }
+        event.process_start_key.map(Self::from_key)
+    }
+
+    /// A Linux key holds the time the sensor last saw the process fork, exec
+    /// or appear in the startup inventory, which only bounds its birth.
+    pub(crate) fn from_key(key: ProcessStartKey) -> Self {
+        #[cfg(target_os = "linux")]
+        return Self {
+            pid: key.pid,
+            start_time: None,
+            latest_start: Some(super::proc_start_ticks(key.start_time)),
+        };
+        #[cfg(not(target_os = "linux"))]
+        Self::born(key.pid, key.start_time)
+    }
+}
 
 pub(super) struct ProcessTarget {
     pub(super) identity: ProcessIdentity,
@@ -80,6 +137,20 @@ impl ProcessTarget {
         target.ensure_live()?;
         expected.matches(&target.identity)?;
         Ok(target)
+    }
+
+    /// Reject a process born after the alerted one was already running.
+    pub(super) fn ensure_started_by(&self, latest_start: Option<u64>) -> Result<(), String> {
+        let Some(latest_start) = latest_start else {
+            return Ok(());
+        };
+        match self.identity.start_time {
+            Some(start_time) if start_time <= latest_start => Ok(()),
+            Some(start_time) => Err(format!(
+                "process started at {start_time}, after the alerted process was seen at {latest_start}"
+            )),
+            None => Err("process start time could not be queried".to_string()),
+        }
     }
 
     #[cfg(target_os = "linux")]

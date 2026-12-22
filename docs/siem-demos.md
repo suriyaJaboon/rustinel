@@ -1,3 +1,7 @@
+---
+description: Forward Rustinel ECS NDJSON alerts to Elastic, Splunk, Wazuh, or HTTP webhooks using Filebeat or your own log shipper.
+---
+
 # Forward alerts
 
 Rustinel writes one JSON alert per line to `alerts.json.<date>` in the alert directory, where `<date>` is the UTC date and the file rotates at midnight UTC.
@@ -19,6 +23,8 @@ RUSTINEL_ALERTS_DIR=/path/to/rustinel/logs docker compose up filebeat
 
 Open Kibana at <http://localhost:5601>, create a data view for `rustinel-alerts-*`, and search `event.kind : "alert"`.
 
+[![Rustinel alerts in Kibana Discover, with the host, engine, severity, rule, and command line of each one](images/kibana-alerts.png)](images/kibana-alerts.png)
+
 The Filebeat input it uses:
 
 ```yaml
@@ -29,8 +35,13 @@ filebeat.inputs:
     parsers:
       - ndjson:
           target: ""
+          expand_keys: true
+          overwrite_keys: true
           add_error_key: true
 ```
+
+`expand_keys` and `overwrite_keys` keep the alert's own `@timestamp`, `host.name`, and `agent` fields.
+Without them, Filebeat replaces these with the shipping time and its own identity.
 
 ## Splunk
 
