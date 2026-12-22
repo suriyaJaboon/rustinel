@@ -89,6 +89,7 @@ pub enum DetectionEngine {
     Sigma,
     Yara,
     Ioc,
+    Dlp, // softnix-dlp
 }
 
 /// The artifact inspected for a YARA detection.

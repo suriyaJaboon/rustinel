@@ -1,0 +1,18 @@
+title: USB Mass Storage Device Connected (Windows)
+id: 5b0f6c1e-7a52-4e0c-9f0d-3d7a2c9e41b8
+status: experimental
+description: >
+  A USB mass storage device was recognized. Needs the Windows audit
+  subcategory Audit PNP Activity set to Success.
+author: Softnix
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 6416
+    DeviceId|startswith: 'USBSTOR\'
+  condition: selection
+falsepositives:
+  - Approved USB drives
+level: low

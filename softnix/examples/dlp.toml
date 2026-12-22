@@ -1,0 +1,16 @@
+# Example DLP settings. Copy beside config.toml.
+# Relative paths resolve against the folder that holds this file.
+enabled = true
+policies_path = "rules/dlp"
+max_file_size_mb = 32
+# Created on first use with access for SYSTEM and Administrators only.
+# Never deploy this file by GPO or Intune.
+hmac_key_path = "dlp.key"
+# Windows only. Image file names, ignoring case.
+# Sync clients such as OneDrive, Dropbox and Google Drive are left out on
+# purpose: they reopen every file in the sync folder again and again.
+uploaders = [
+  "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+  "LINE.exe", "OUTLOOK.EXE", "olk.exe", "Teams.exe", "ms-teams.exe",
+  "Telegram.exe", "WhatsApp.exe",
+]

@@ -1,0 +1,11 @@
+# DLP codebase verification (Explore agent report, saved by orchestrator)
+
+Summary:
+- File reads: create/modify/delete/rename visible on all OSes; process READ visible only on Windows Security 4656/4663/5145 (needs SACL audit policy). Linux skips read-only opens deliberately (20-29% cost, ebpf/src/file.rs:29-31); macOS ESF NOTIFY-only, CLOSE only when modified (esf.rs:67-74, 825-846); Windows Kernel-File 15 Read unrouted (routing.rs:219).
+- No file size / bytes written / volume type field anywhere (models/fields.rs:352-382).
+- Written-file pipeline (artifact/written_file.rs): 250 ms settle, 8192 queue, 256 MiB read cap; qualifies only exe/dll/scripts/archives/iso/pdf/office/rtf/lnk or magic bytes (written_file.rs:193-298) -> .txt/.csv/.json/.sql never read. Consumers: hashes, imphash, signature, YARA (resolver.rs:938-1095). Windows network shares skipped (target.rs:59-121).
+- Classifier plug-in: ArtifactNeeds (artifact/mod.rs:67-73), ResolvePlan (job.rs:24-35), needs_bytes + scan step (resolver.rs:940, 1062-1095), Artifact result + store (stores.rs), alert in artifact/alerts.rs, relax written_file_qualifies. Alert-only, post-admission.
+- Network: no payload on any OS (macOS bpf filter SYN + port 53; Linux NetworkEvent tuple only, DNS payload 512 B; Windows Kernel-Network connect/accept only, send/recv IDs 10/11/26/27 classified but not subscribed -> could add byte-volume heuristics).
+- USB: only Windows Security 6416 (security.rs:63). DRIVE_REMOVABLE used internally only (target.rs:94-121). Clipboard, print, cloud sync, uploads: not observed.
+- Blocking: none (no ESF AUTH, BPF LSM, minifilter, WFP filters, fanotify). Earlier grep hits were false positives (AUTH_ = auth_log constants/syslog facilities; "lsm" = xlsm). response/ = after-the-fact terminate only (response/mod.rs:398).
+- Extensibility: DetectorStore (engine/detectors.rs:13-31), ReloadTarget (reload/mod.rs:15-21), reload/worker.rs:99-240, DetectionEngine enum (models/alert.rs:88-92) + ECS render; no file.size in ECS. New event type template: commit c263f5a (auth_log). New fields need FileEventFields + CanonicalField + field_availability rows (WINDOWS_FILE :610, LINUX_FILE :2101, MACOS_FILE :2494). Layering enforced by tests/module_dependencies.rs.

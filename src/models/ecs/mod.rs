@@ -1452,6 +1452,7 @@ mod tests {
                 sigma: None,
                 correlation: None,
                 yara: None,
+                dlp: None, // softnix-dlp
             }),
         };
 

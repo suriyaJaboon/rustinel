@@ -1,0 +1,10 @@
+id: softnix-dlp-confidential-keywords
+title: Confidential markings written to removable storage
+severity: medium
+mode: alert
+trigger: [written]
+detect:
+  keywords:
+    list: ['strictly confidential', 'ลับมาก']
+    min_count: 1
+destination: [removable]

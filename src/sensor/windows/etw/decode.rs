@@ -587,7 +587,13 @@ pub(super) fn decode_kernel_file(
     // path for the writes that follow on that handle.
     if let Some(path) = named_path.as_deref() {
         let mut paths = state.paths();
-        paths.learn_at(file_object, file_key, path, record.raw_timestamp());
+        paths.learn_at_for_pid(
+            file_object,
+            file_key,
+            path,
+            record.raw_timestamp(),
+            Some(record.process_id()),
+        );
         // Republished on the naming path only: evictions can only happen on an
         // insert, and this keeps the pathless hot path free of the extra load.
         state
@@ -620,6 +626,7 @@ pub(super) fn decode_kernel_file(
         KernelFileRoute::Emit(SensorAction::Create) => {
             // A disposition that reports an open rather than a creation is the
             // filter doing its job, not a decode failure.
+            crate::dlp_hook::file_opened(record.process_id(), named_path.as_deref()); // softnix-dlp
             match refine_file_create_action(parser, SensorAction::Create) {
                 Some(action) => action,
                 None => {
@@ -801,12 +808,13 @@ pub(super) fn decode_kernel_registry(
             // Indexing happens for both CreateKey and OpenKey, including the
             // creates that also emit: a key that is created is then written
             // through, and those writes carry only its `KeyObject`.
-            let path = state.registry_paths().learn_at(
+            let path = state.registry_paths().learn_at_for_pid(
                 base_object,
                 key_object,
                 &base_name,
                 &relative_name,
                 event_at,
+                Some(record.process_id()),
             );
 
             // A failed open names nothing. 39% of `OpenKey` events on a

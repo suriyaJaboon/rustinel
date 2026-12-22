@@ -1,0 +1,11 @@
+id: softnix-dlp-employee-ids
+title: Employee ID lists (audit)
+severity: low
+mode: audit
+trigger: [written]
+detect:
+  custom:
+    - name: employee_id
+      pattern: 'EMP-\d{6}'
+      min_count: 20
+      confidence: low

@@ -1,0 +1,20 @@
+id: softnix-dlp-patients-to-uploader
+title: Patient records opened by a browser or chat app
+severity: high
+mode: alert
+trigger: [written, opened_by_uploader]
+detect:
+  health: { min_count: 5, confidence: high }
+  thai_id: { min_count: 20, confidence: low }
+  custom:
+    - name: hn
+      pattern: 'HN\d{7}'
+      keywords: ['เลขที่ผู้ป่วย', 'hospital number']
+      min_count: 10
+      confidence: low
+destination: [any]
+paths:
+  include: []
+  exclude: ['C:\Program Files\']
+processes:
+  exclude: ['C:\Windows\System32\SearchIndexer.exe']

@@ -70,6 +70,7 @@ pub(crate) struct ArtifactNeeds {
     pub pe_metadata: bool,
     pub signature: bool,
     pub yara: bool,
+    pub dlp: bool, // softnix-dlp
 }
 
 impl ArtifactNeeds {
@@ -91,6 +92,7 @@ impl ArtifactNeeds {
             && !self.pe_metadata
             && !self.signature
             && !self.yara
+            && !self.dlp // softnix-dlp
     }
 }
 
@@ -106,6 +108,7 @@ pub(crate) struct Artifact {
     /// stays distinct from `Unsigned`.
     pub signature: Option<SignatureVerdict>,
     pub yara: Option<Vec<YaraRuleMatch>>,
+    pub dlp: Option<Arc<crate::dlp::verdict::DlpVerdict>>, // softnix-dlp
 }
 
 #[derive(Clone)]

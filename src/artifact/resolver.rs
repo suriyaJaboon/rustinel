@@ -33,6 +33,7 @@ use crate::stages::admission::{PeSender, ADMISSION_BUDGET};
 use crate::state::HostState;
 use crate::utils::file_identity;
 use crate::vocab::ProcessStartKey;
+mod dlp; // softnix-dlp
 
 pub(super) const ARTIFACT_IO_ISOLATION_LIMIT: usize = 4;
 
@@ -763,10 +764,17 @@ impl ArtifactResolver {
                 ResolveError::Read(error)
             })?
         {
+            // softnix-dlp: classify only; no stores, YARA, IOC or PE.
+            if plan.needs.dlp {
+                return self.resolve_dlp_only(target, &mut file, size, artifact, deadline_at);
+            }
             return Ok(artifact);
         }
 
         let mut missing = plan.needs;
+        // softnix-dlp: drop the DLP need when the detector is gone or the
+        // type or size does not qualify.
+        missing.dlp = missing.dlp && self.dlp_qualifies(&target.path, size).is_some();
         {
             let mut stores = self
                 .state
@@ -938,7 +946,7 @@ impl ArtifactResolver {
 
         // Digests alone never need the whole file in memory: hash it in
         // chunks from this same handle.
-        let needs_bytes = missing.imphash || missing.yara;
+        let needs_bytes = missing.imphash || missing.yara || missing.dlp; // softnix-dlp
         let mut bytes = Vec::new();
         let mut streamed = None;
         if !needs_bytes {
@@ -1098,6 +1106,15 @@ impl ArtifactResolver {
         if Instant::now() >= deadline_at {
             self.record_deadline(deadline_recorded);
             return Err(ResolveError::Deadline(plan.deadline));
+        }
+        // softnix-dlp: a failed classification yields no verdict, not an error.
+        if missing.dlp {
+            if let Some(dlp) = self.dlp_qualifies(&target.path, size) {
+                if let Some(permit) = dlp.begin(deadline_at) {
+                    artifact.dlp =
+                        dlp.classify_artifact(&permit, Some(&identity), &target.path, &bytes);
+                }
+            }
         }
 
         let mut stores = self

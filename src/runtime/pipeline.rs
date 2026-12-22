@@ -231,6 +231,17 @@ impl LivePipeline {
             Arc::clone(&ioc_engine),
         );
 
+        crate::dlp::start(crate::dlp::DlpStart {
+            config_path: resolved_config_path.clone(),
+            swap: Box::new({
+                let weak = Arc::downgrade(&detectors);
+                move |d| weak.upgrade().map(|s| s.swap_dlp(d)).is_some()
+            }),
+            alert_sink: Some(alert_sink.clone()),
+            host: Arc::downgrade(&state.host),
+            rule_trust: cfg.security.rules().cloned(),
+        }); // softnix-dlp
+
         let mut reload_poller = None;
         let mut reload_worker_handle = None;
         let mut reload_tx = None;

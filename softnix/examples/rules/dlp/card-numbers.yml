@@ -1,0 +1,10 @@
+id: softnix-dlp-card-numbers
+title: Payment card numbers written to a file
+severity: high
+mode: alert
+trigger: [written]
+detect:
+  credit_card: { min_count: 5, confidence: high }
+destination: [removable, fixed]
+paths:
+  exclude: ['C:\Windows\', 'C:\Program Files\']

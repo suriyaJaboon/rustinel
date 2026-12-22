@@ -1,0 +1,13 @@
+# Lab only. Raises an alert whenever a listed uploader opens a probe file
+# (probe-*.docx from make_fixtures.py), so every open can be seen with its
+# process and full path. Copy to C:\ProgramData\Rustinel\rules\dlp\ and delete
+# it after the lab run. It carries no sensitive pattern.
+id: lab-probe
+title: Lab probe file opened by an uploader
+severity: low
+mode: audit
+trigger: [opened_by_uploader]
+detect:
+  keywords:
+    list: ['LAB-PROBE-MARKER']
+    min_count: 1
